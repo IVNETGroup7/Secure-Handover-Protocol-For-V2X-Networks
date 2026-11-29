@@ -14,10 +14,10 @@ Once bootstrapped with `rsu[0]`, the vehicle's purely kinematic **CTRA (Constant
 
 | Path | Contents |
 |---|---|
-| [`Makefile`](Makefile) | Top-level entrypoints (`build`, `run`, `vm`, `vm-hil`, `rpi3`, `sim`, `sim-baseline1`, `hil-quad`, `hil-baseline1`, `hil-baselines`, `clean`, `help`) |
+| [`Makefile`](Makefile) | Top-level entrypoints (`build`, `run`, `vm`, `vm-hil`, `rpi3`, `sim`, `sim-baseline{1,2,3}`, `hil-quad`, `hil-baseline{1,2,3}`, `hil-baselines`, `clean`, `help`) |
 | [`include/`](include) & [`src/`](src) | All C++17 headers (`include/<domain>/`) and implementations (`src/<domain>/`): `common/` (crypto, OTP `Ascon`/`Poly1305`, `SmartData`, `Handover`, codecs, `Trace`, `Traits`), `net/` (`RawSocket`, `Link`), `protocol/` (`VehicleAgent`, `BootstrapClient`, `HandoverClient`, `SecureDataClient`, `HumanOperator`, `ExternalSecurityAgent`), `gateway/` (RSU Normal World `PacketManager`, `TeeSession`, `Benchmark`, `selftest`, `rsu_node`, shared `gateway_ta.h`), `ta/` (OP-TEE Secure World TA `GatewayTaSession`, `crypto_tee`, `codec`, `ta_entry`), and `sim/` (CrowNet 5G NR / OMNeT++ modules + `CtraPredictor` + `.ned` files) |
 | [`rsu-optee-gateway/`](rsu-optee-gateway) | OP-TEE RSU gateway build & deployment scripts (`Makefile`, `ta/Makefile`, `ta/sub.mk`, `build-rpi3.sh`, `vm-make.sh`, `rpi3-sdk/`) |
-| [`artery-sim/`](artery-sim) | Host-PC CrowNet 5G NR (OMNeT++ 6.3 + INET 4 + Artery + Simu5G + SUMO) container, `Makefile`, `setup_artery.sh`, launchers (`run-sim.sh`, `run-hil-quad.sh`, `run-hil-baseline1.sh`, `run-hil-baselines.sh`), and `scenario/` |
+| [`artery-sim/`](artery-sim) | Host-PC CrowNet 5G NR (OMNeT++ 6.3 + INET 4 + Artery + Simu5G + SUMO) container, `Makefile`, `setup_artery.sh`, launchers (`run-sim.sh`, `run-hil-quad.sh`, `run-hil-baseline{1,2,3}.sh`, `run-hil-baselines.sh`), and `scenario/` |
 | [`setup-vm.sh`](setup-vm.sh) | Sets up the complementary Ubuntu 24.04 libvirt/KVM VM (`optee-arm64-vm`) with OP-TEE DevKit & `libteec` |
 | [`rsu-quad-ssh.sh`](rsu-quad-ssh.sh) | Launches 4 concurrent `rsu[0]`..`rsu[3]` OP-TEE gateway sessions on the Raspberry Pi 3 over SSH |
 | [`TESTS.md`](TESTS.md) | Comprehensive reference of every test, simulation, HIL setup, class, wire format, and expected output |
@@ -41,7 +41,16 @@ make rpi3 PI_IP=<pi-ip>        # cross-compile & deploy .ta + ./app
 ./rsu-quad-ssh.sh --pi-ip <pi-ip> [--otp ascon|poly1305]
 make hil-quad HIL_IFACE=<host-nic> [OTP=ascon|poly1305] [GUI=1]
 
-# 4. Complementary VM workflow (4-RSU 5G NR HIL without physical RPi3 hardware)
+# 4. Standalone baseline ablation tests (HOST_SIM or physical RPi3 5G NR HIL)
+make sim-baseline1 [OTP=ascon|poly1305]            # Baseline 1 (HOST_SIM): full re-bootstrap
+make sim-baseline2 [OTP=ascon|poly1305]            # Baseline 2 (HOST_SIM): reactive Secrecy Forwarding
+make sim-baseline3 [OTP=ascon|poly1305]            # Baseline 3 (HOST_SIM): naive backhaul flooding
+make hil-baseline1 HIL_IFACE=<host-nic> [OTP=...]  # Baseline 1 standalone on RPi3 (pair with ./rsu-quad-ssh.sh)
+make hil-baseline2 HIL_IFACE=<host-nic> [OTP=...]  # Baseline 2 standalone on RPi3 (pair with ./rsu-quad-ssh.sh)
+make hil-baseline3 HIL_IFACE=<host-nic> [OTP=...]  # Baseline 3 standalone on RPi3 (pair with ./rsu-quad-ssh.sh)
+make hil-baselines HIL_IFACE=<host-nic> PI_IP=<pi-ip> [OTP=ascon|poly1305]  # Full sequential suite: B1 -> B2 -> B3 -> Full
+
+# 5. Complementary VM workflow (4-RSU 5G NR HIL without physical RPi3 hardware)
 ./setup-vm.sh                  # create/start optee-arm64-vm (add --recreate to rebuild)
 make vm [OTP=ascon|poly1305]   # run self-test inside VM
 make vm-hil [OTP=ascon|poly1305] # launch 4-RSU daemon inside VM (pair with: make hil-quad HIL_IFACE=virbr0)
@@ -61,10 +70,12 @@ make vm-hil [OTP=ascon|poly1305] # launch 4-RSU daemon inside VM (pair with: mak
 | `make sim` | `OTP=ascon\|poly1305` *(default `ascon`)*, `GUI=1`, `QUIET=1`, `CSV_PREFIX=<path>` | Rebuilds `libtee_v2x.so`, runs CrowNet 5G NR `NR_5G` (or `NR_5G_GUI`), prints the V2X Evaluation Report, and exports 3 CSV files |
 | `make sim-baseline1` | `OTP=ascon\|poly1305` *(default `ascon`)*, `GUI=1`, `CSV_PREFIX=<path>` | Runs **Baseline 1** (`NR_5G_Baseline1`: full Operator+ESA+OP-TEE re-bootstrap at every RSU boundary, no Secrecy Forwarding, no CTRA) |
 | `make sim-baseline2` | `OTP=ascon\|poly1305` *(default `ascon`)*, `GUI=1`, `CSV_PREFIX=<path>` | Runs **Baseline 2** (`NR_5G_Baseline2`: reactive Secrecy Forwarding without CTRA pre-fetch; ECDH runs on the handover critical path) |
+| `make sim-baseline3` | `OTP=ascon\|poly1305` *(default `ascon`)*, `GUI=1`, `CSV_PREFIX=<path>` | Runs **Baseline 3** (`NR_5G_Baseline3`: naive backhaul flooding to all $N-1$ neighbor RSUs without CTRA selective prediction) |
 | `make hil-quad` | `HIL_IFACE=<nic>` *(required)*, `OTP=ascon\|poly1305`, `GUI=1`, `VERBOSE=1`, `CSV_PREFIX=<path>` | Rebuilds `libtee_v2x.so`, runs standalone 5G NR `HIL_RPi3_QuadRsu` (focused output by default; pass `VERBOSE=1` for full crypto trace), and exports 3 CSV files |
 | `make hil-baseline1` | `HIL_IFACE=<nic>` *(required)*, `OTP=ascon\|poly1305`, `GUI=1`, `VERBOSE=1`, `CSV_PREFIX=<path>` | Runs standalone **Baseline 1** 5G NR RPi3 HIL (`HIL_RPi3_QuadRsu_Baseline1`: full re-bootstrap on all 4 physical RPi3 OP-TEE RSUs) |
 | `make hil-baseline2` | `HIL_IFACE=<nic>` *(required)*, `OTP=ascon\|poly1305`, `GUI=1`, `VERBOSE=1`, `CSV_PREFIX=<path>` | Runs standalone **Baseline 2** 5G NR RPi3 HIL (`HIL_RPi3_QuadRsu_Baseline2`: reactive Secrecy Forwarding without CTRA on all 4 physical RPi3 OP-TEE RSUs) |
-| `make hil-baselines` | `HIL_IFACE=<nic>` *(required)*, `PI_IP=<ip>` *(required)*, `OTP=ascon\|poly1305`, `RUNS=1`, `BASELINES=baseline1,baseline2,full` | Runs the sequential multi-baseline RPi3 5G NR HIL suite (`baseline1` → `baseline2` → `full`), auto-restarting the 4 Pi RSUs per run and writing per-run outputs + `<suite>-comparison.csv` |
+| `make hil-baseline3` | `HIL_IFACE=<nic>` *(required)*, `OTP=ascon\|poly1305`, `GUI=1`, `VERBOSE=1`, `CSV_PREFIX=<path>` | Runs standalone **Baseline 3** 5G NR RPi3 HIL (`HIL_RPi3_QuadRsu_Baseline3`: naive backhaul flooding to all $N-1$ RSUs on all 4 physical RPi3 OP-TEE RSUs) |
+| `make hil-baselines` | `HIL_IFACE=<nic>` *(required)*, `PI_IP=<ip>` *(required)*, `OTP=ascon\|poly1305`, `RUNS=1`, `BASELINES=baseline1,baseline2,baseline3,full` | Runs the sequential multi-baseline RPi3 5G NR HIL suite (`baseline1` → `baseline2` → `baseline3` → `full`), auto-restarting the 4 Pi RSUs per run and writing per-run outputs + `<suite>-comparison.csv` |
 | `make clean` | — | Removes build outputs, `*.sealed*` state files, and simulation result artifacts |
 
 ---
@@ -144,9 +155,16 @@ In **4-RSU HIL**, all 4 Manhattan Grid RSUs execute in isolated OP-TEE TA sessio
 3. **Run CrowNet 5G NR on the host PC** (`v2x-crownet:6.3.0` already sets `cap_net_raw+ep` on `opp_run_release` and launches with `--network=host --cap-add=NET_RAW`, while host SUMO 1.26.0 runs natively):
    ```bash
    make hil-quad HIL_IFACE=<host-nic> [OTP=ascon|poly1305] [GUI=1] [CSV_PREFIX=<path>] [VERBOSE=1]
-   # Or invoke run-hil-quad.sh / run-sim.sh directly:
+   # Standalone baseline HIL runs (pair each with ./rsu-quad-ssh.sh --pi-ip <pi-ip>):
+   make hil-baseline1 HIL_IFACE=<host-nic> [OTP=ascon|poly1305] [GUI=1] [CSV_PREFIX=<path>] [VERBOSE=1]
+   make hil-baseline2 HIL_IFACE=<host-nic> [OTP=ascon|poly1305] [GUI=1] [CSV_PREFIX=<path>] [VERBOSE=1]
+   make hil-baseline3 HIL_IFACE=<host-nic> [OTP=ascon|poly1305] [GUI=1] [CSV_PREFIX=<path>] [VERBOSE=1]
+   # Or invoke launchers directly:
    ./artery-sim/run-hil-quad.sh --iface <host-nic> [--otp ascon|poly1305] [--csv-prefix <path>] [--verbose] [--gui] [--rebuild] [-- <extra opp_run flags>]
-   ./artery-sim/run-sim.sh [--config NR_5G|NR_5G_GUI|HIL_RPi3_QuadRsu|HIL_RPi3_QuadRsu_GUI] [--otp ascon|poly1305] [--iface <nic>] [--csv-prefix <path>] [--quiet|--verbose] [--gui] [--rebuild] [-- <extra opp_run flags>]
+   ./artery-sim/run-hil-baseline1.sh --iface <host-nic> [--otp ascon|poly1305] [--csv-prefix <path>] [--verbose] [--gui] [--rebuild] [-- <extra opp_run flags>]
+   ./artery-sim/run-hil-baseline2.sh --iface <host-nic> [--otp ascon|poly1305] [--csv-prefix <path>] [--verbose] [--gui] [--rebuild] [-- <extra opp_run flags>]
+   ./artery-sim/run-hil-baseline3.sh --iface <host-nic> [--otp ascon|poly1305] [--csv-prefix <path>] [--verbose] [--gui] [--rebuild] [-- <extra opp_run flags>]
+   ./artery-sim/run-sim.sh [--config NR_5G|NR_5G_Baseline{1,2,3}|HIL_RPi3_QuadRsu|HIL_RPi3_QuadRsu_Baseline{1,2,3}] [--otp ascon|poly1305] [--iface <nic>] [--csv-prefix <path>] [--quiet|--verbose] [--gui] [--rebuild] [-- <extra opp_run flags>]
    ```
    - `--config <name>` (`run-sim.sh`): OMNeT++ config *(default `NR_5G`, or `NR_5G_GUI` with `--gui`)*.
    - `--iface <nic>` (or `HIL_IFACE=<nic>`): Host NIC wired to the RPi3 *(required for HIL configs)*.
@@ -192,7 +210,10 @@ At startup, neighboring RSUs exchange CA-signed certificates inside their TrustZ
 |---|---|---|
 | `NR_5G` / `NR_5G_GUI` | Pure host simulation (`HOST_SIM`) | **5G NR via CrowNet (OMNeT++ 6.3.0 + INET 4 + Artery + Simu5G)** — `3.5 GHz` n78 NR carrier, numerology $\mu=1$ (`30 kHz` SCS), `25 RBs`, `ueTxPower = 26 dBm`, `eNodeBTxPower = 30 dBm`; **400 m × 400 m 3×3 Manhattan Grid** (`85 s`, `20 m/s`), 4 `gNodeB`s (`gNB[0..3]`) with full-mesh X2 handover + `UPF` + `Router` + 4 co-located OP-TEE RSUs (`rsu[0]` West `(10, 200)`, `rsu[1]` North `(200, 10)`, `rsu[2]` East `(390, 200)`, `rsu[3]` South `(200, 390)`), purely kinematic CTRA prediction (`predictRadius = 80 m`, `handoverRadius = 160 m`), 3 live 5G NR X2 radio handovers (`gNB[0] → gNB[1] → gNB[2] → gNB[3]`), and 3 Secrecy Forwarding handovers (`rsu[0] → rsu[1] → rsu[2] → rsu[3]`). |
 | `HIL_RPi3_QuadRsu` (+ `HIL_RPi3_QuadRsu_GUI`) | 5G NR Hardware-in-the-Loop (`cRealTimeScheduler`) | Extends `NR_5G` with `*.rsu[*].app[0].enableHil = true` and `*.backhaulBroker.quietTrace = true` (focused evaluation milestones + report + CSV exports), bridging `0x88b5`/`0x88b6` frames over `HIL_IFACE` to the 4 isolated RPi3 (or `virbr0` VM) OP-TEE TA sessions while the 5G NR RAN/Core, vehicle UE, CTRA predictor, ESA, and Cloud run in CrowNet. |
-| `NR_5G_Baseline1` / `HIL_RPi3_QuadRsu_Baseline1` (+ `*_GUI`) | Baseline 1: Full Re-Bootstrap (HOST_SIM or RPi3 HIL) | Sets `handoverMode = "rebootstrap"` and `enableCtra = false`. At each RSU boundary (`handoverRadius = 160 m`), tears down the old RSU session and runs a full Operator → ESA → OP-TEE re-bootstrap (`Activation_Request` → `Activation_Token` → `PTP` → `ECDH` → `Auth_Request` → `Auth_Granted` → `Active_01` → `Active_02` → `Active_03`). Run standalone via `make hil-baseline1 HIL_IFACE=<host-nic>` or sequentially with `full` via `make hil-baselines HIL_IFACE=<host-nic> PI_IP=<pi-ip>`. |
+| `NR_5G_Baseline1` / `HIL_RPi3_QuadRsu_Baseline1` (+ `*_GUI`) | Baseline 1: Full Re-Bootstrap (HOST_SIM or RPi3 HIL) | Sets `handoverMode = "rebootstrap"` and `enableCtra = false`. At each RSU boundary (`handoverRadius = 160 m`), tears down the old RSU session and runs a full Operator → ESA → OP-TEE re-bootstrap (`Activation_Request` → `Activation_Token` → `PTP` → `ECDH` → `Auth_Request` → `Auth_Granted` → `Active_01` → `Active_02` → `Active_03`). Run standalone via `make sim-baseline1` / `make hil-baseline1 HIL_IFACE=<host-nic>` (`artery-sim/run-hil-baseline1.sh`). |
+| `NR_5G_Baseline2` / `HIL_RPi3_QuadRsu_Baseline2` (+ `*_GUI`) | Baseline 2: Reactive Secrecy Forwarding (HOST_SIM or RPi3 HIL) | Sets `handoverMode = "reactive_secrecy_forwarding"` and `enableCtra = false`. Uses Secrecy Forwarding without ESA/Operator re-bootstrap (vehicle remains active on the serving RSU), but sends `Handover_Predict` → `Forwarding_Notice` reactively upon entering `handoverRadius = 160 m`, exposing the target RSU's TrustZone P-256 ECDH (`~900 ms` on RPi3) on the critical handover path. Run standalone via `make sim-baseline2` / `make hil-baseline2 HIL_IFACE=<host-nic>` (`artery-sim/run-hil-baseline2.sh`). |
+| `NR_5G_Baseline3` / `HIL_RPi3_QuadRsu_Baseline3` (+ `*_GUI`) | Baseline 3: Naive Backhaul Flooding (HOST_SIM or RPi3 HIL) | Sets `handoverMode = "flooding_secrecy_forwarding"` and `enableCtra = false`. Upon moving outward past the serving RSU's `handoverRadius = 160 m` without trajectory prediction, proactively floods `Handover_Predict` → `Forwarding_Notice` to all $N-1 = 3$ neighbor RSUs (`3×` handover backhaul notices, `2/3` wasted TrustZone P-256 ECDHs), then completes `Forwarding_Request` → `Forwarding_Granted` upon entering the next RSU. Run standalone via `make sim-baseline3` / `make hil-baseline3 HIL_IFACE=<host-nic>` (`artery-sim/run-hil-baseline3.sh`). |
+| Sequential Suite (`make hil-baselines`) | Automated 4-Stage RPi3 HIL Ablation (`baseline1` → `baseline2` → `baseline3` → `full`) | Orchestrated by [`artery-sim/run-hil-baselines.sh`](artery-sim/run-hil-baselines.sh): auto-restarts 4 fresh OP-TEE RSUs on `PI_IP` before each stage, exports all `.sca`/`.vec`/`.vci` + 3 CSVs per run, and writes a side-by-side `<suite>-comparison.csv` plus console comparison table. |
 
 ### Academic V2X Evaluation Metrics & CSV Exports
 

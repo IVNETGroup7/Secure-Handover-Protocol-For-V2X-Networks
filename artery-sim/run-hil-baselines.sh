@@ -9,7 +9,8 @@ set -euo pipefail
 # Default sequence:
 #   1. baseline1  -> HIL_RPi3_QuadRsu_Baseline1  (Full Re-Bootstrap, no Secrecy Forwarding, no CTRA)
 #   2. baseline2  -> HIL_RPi3_QuadRsu_Baseline2  (Reactive Secrecy Forwarding, no CTRA pre-fetch)
-#   3. full       -> HIL_RPi3_QuadRsu            (Full Protocol: CTRA Pre-Fetch + Secrecy Forwarding)
+#   3. baseline3  -> HIL_RPi3_QuadRsu_Baseline3  (Naive Backhaul Flooding to all N-1 RSUs, no CTRA)
+#   4. full       -> HIL_RPi3_QuadRsu            (Full Protocol: CTRA Pre-Fetch + Secrecy Forwarding)
 #
 # Each run produces the full 6-file output set (.sca, .vec, .vci, -summary.csv, -handovers.csv,
 # -packets.csv) under artery-sim/scenario/results/, plus a combined side-by-side comparison CSV
@@ -24,7 +25,7 @@ PI_IP="${PI_IP:-}"
 RSU_IFACE="${RSU_IFACE:-eth0}"
 REMOTE_APP="${REMOTE_APP:-/root/app}"
 OTP_ALGO="${OTP_ALGO:-${OTP:-ascon}}"
-BASELINES_CSV="${BASELINES:-baseline1,baseline2,full}"
+BASELINES_CSV="${BASELINES:-baseline1,baseline2,baseline3,full}"
 RUNS="${RUNS:-1}"
 SESSION_TIMEOUT="${SESSION_TIMEOUT:-180}"
 VERBOSE="${V2X_VERBOSE:-0}"
@@ -37,7 +38,7 @@ usage() {
     cat <<EOF
 Usage: $(basename "$0") --iface <host-nic> --pi-ip <pi-ip> [options]
 
-Sequential multi-baseline 5G NR HIL evaluation runner (default: baseline1 -> baseline2 -> full).
+Sequential multi-baseline 5G NR HIL evaluation runner (default: baseline1 -> baseline2 -> baseline3 -> full).
 
 Options:
   --iface <nic>             Host Ethernet NIC connected to the Raspberry Pi 3 (or HIL_IFACE=<nic>)
@@ -45,8 +46,8 @@ Options:
   --rsu-iface <nic>         Raspberry Pi Ethernet NIC (default: eth0)
   --remote-app <path>       Remote gateway binary on the Pi (default: /root/app)
   --otp ascon|poly1305      OTP/MAC primitive for the whole suite (default: ascon)
-  --baselines <list>        Comma-separated baseline order (default: baseline1,baseline2,full)
-                            Supported: baseline1, baseline2, full
+  --baselines <list>        Comma-separated baseline order (default: baseline1,baseline2,baseline3,full)
+                            Supported: baseline1, baseline2, baseline3, full
   --runs <N>                Repetitions per baseline (default: 1)
   --suite-prefix <path>     Custom result stem prefix (default: results/HIL_RPi3_Suite-<otp>-<timestamp>)
   --no-ssh                  Do not manage RPi3 over SSH (assumes RSUs are managed externally)
@@ -149,9 +150,10 @@ config_for_baseline() {
     case "$b" in
         baseline1) echo "HIL_RPi3_QuadRsu_Baseline1${suffix}" ;;
         baseline2) echo "HIL_RPi3_QuadRsu_Baseline2${suffix}" ;;
+        baseline3) echo "HIL_RPi3_QuadRsu_Baseline3${suffix}" ;;
         full)      echo "HIL_RPi3_QuadRsu${suffix}" ;;
         *)
-            echo "error: unknown baseline '$b' (supported: baseline1, baseline2, full)" >&2
+            echo "error: unknown baseline '$b' (supported: baseline1, baseline2, baseline3, full)" >&2
             exit 2
             ;;
     esac

@@ -75,6 +75,7 @@ class BackhaulBroker : public omnetpp::cSimpleModule
         void recordBootstrapTiming(double startSec, double readySec);
         void recordCtraPrediction(double tSec, const std::string& fromRsu, const std::string& predictedRsu,
             double currDistM, double minDistM, double ttcSec);
+        void recordFloodEvent(double tSec, const std::string& fromRsu, size_t neighborsNotified, double currDistM);
         void recordPrefetchReady(double tSec, const std::string& targetRsu, double rttMs);
         void recordHandoverRequest(double tSec, const std::string& fromRsu, const std::string& targetRsu,
             double distM);
@@ -191,6 +192,8 @@ class BackhaulBroker : public omnetpp::cSimpleModule
 
         long mCtraPredictionsSent = 0;
         long mCtraPredictionsAccurate = 0;
+        long mFloodEvents = 0;
+        long mFloodNoticesSent = 0;
         long mHandoversAttempted = 0;
         long mHandoversCompleted = 0;
 

@@ -10,6 +10,7 @@
 #include "VehicleSession.h"
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 
@@ -37,15 +38,21 @@ class HandoverClient
 
         // CTRA predictor: pre-compute keys with targetRsu's pre-loaded Y_G and notify current RSU
         void requestPrediction(const std::string& targetRsu);
+        // Baseline 3 (naive flooding): pre-compute keys and notify current RSU for ALL N-1 neighbor RSUs
+        size_t requestFloodAllNeighbors();
         // Re-send encrypted Handover_Predict if an OT/backhaul frame may have been lost
         void resendPrediction();
         // Send Forwarding_Request to the pre-computed target RSU
         void requestForwarding();
+        // Send Forwarding_Request to a specific previously flooded neighbor RSU
+        void requestForwardingTo(const std::string& targetRsu);
 
         void handleMessage(const ProtocolMsg& msg);
 
         bool pending() const { return mPending && !mPending->requested; }
         bool inFlight() const { return mPending && mPending->requested; }
+        bool hasFlooded() const { return !mFlooded.empty(); }
+        bool hasFloodedTarget(const std::string& targetRsu) const { return mFlooded.find(targetRsu) != mFlooded.end(); }
         const std::string& targetRsu() const;
 
     private:
@@ -69,6 +76,7 @@ class HandoverClient
         PrefetchCallback mOnPrefetchReady;
         HandoverCallback mOnHandoverCompleted;
         std::optional<PendingHandover> mPending;
+        std::map<std::string, PendingHandover> mFlooded;
 };
 
 #endif /* PROTOCOL_HANDOVERCLIENT_H_ */

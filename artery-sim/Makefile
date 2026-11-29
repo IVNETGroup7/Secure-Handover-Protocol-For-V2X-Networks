@@ -61,7 +61,7 @@ INCLUDES := \
 	-I$(SIMU5G_SRC) \
 	-I$(CROWNET_SRC)
 
-CXXFLAGS_ALL := -std=c++17 -O3 -DNDEBUG=1 -fPIC -fno-omit-frame-pointer \
+CXXFLAGS_ALL := -std=c++17 -O3 -DNDEBUG=1 -fPIC -fno-omit-frame-pointer -MMD -MP \
 	-DWITH_OMNETPP -DINET_IMPORT $(INCLUDES)
 
 LDFLAGS_ALL := -shared \
@@ -97,6 +97,8 @@ $(BUILD_DIR)/obj/%.o: $(SRC_ROOT)/%.cpp
 $(BUILD_DIR)/obj/%.o: $(SRC_ROOT)/%.cc
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS_ALL) -c $< -o $@
+
+-include $(OBJS:.o=.d)
 
 clean:
 	rm -rf $(BUILD_DIR)

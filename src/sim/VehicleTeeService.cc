@@ -50,9 +50,10 @@ void VehicleTeeService::initialize(int stage)
         mDestPort = par("destPort").intValue();
         mHandoverMode = par("handoverMode").stdstringValue();
         if (mHandoverMode != "secrecy_forwarding" && mHandoverMode != "rebootstrap"
-            && mHandoverMode != "reactive_secrecy_forwarding") {
+            && mHandoverMode != "reactive_secrecy_forwarding"
+            && mHandoverMode != "flooding_secrecy_forwarding") {
             throw omnetpp::cRuntimeError(
-                "%s: invalid handoverMode '%s' (expected 'secrecy_forwarding', 'rebootstrap', or 'reactive_secrecy_forwarding')",
+                "%s: invalid handoverMode '%s' (expected 'secrecy_forwarding', 'rebootstrap', 'reactive_secrecy_forwarding', or 'flooding_secrecy_forwarding')",
                 mName.c_str(), mHandoverMode.c_str());
         }
         mEnableCtra = par("enableCtra").boolValue();
@@ -309,6 +310,9 @@ void VehicleTeeService::startBootstrap()
         ++mHandovers;
         mPredictedRsu.clear();
         mPrefetchReadyAt = omnetpp::SimTime::ZERO;
+        mFloodSentAt = omnetpp::SimTime::ZERO;
+        mFloodedForCurrentRsu = false;
+        mPrevCurrRsuDist = -1.0;
         mReactiveInFlight = false;
         cancelEvent(mReactiveForwardTimer);
         const double ms = (omnetpp::simTime() - mRequestSentAt).dbl() * 1000.0;
@@ -420,12 +424,37 @@ void VehicleTeeService::sendSecureData()
 
 void VehicleTeeService::checkPrediction()
 {
-    if (!mReady || isRebootstrapMode() || isReactiveMode() || !mEnableCtra || !mAgent || mAgent->handover().inFlight()) {
+    if (!mReady || isRebootstrapMode() || isReactiveMode() || !mAgent || mAgent->handover().inFlight()) {
         return;
     }
 
     const std::string current = mAgent->session().currentRsu();
     if (current.empty()) {
+        return;
+    }
+
+    // Baseline 3: Naive proactive backhaul flooding (NO CTRA trajectory prediction).
+    // When moving away from the serving RSU past its handoverRadius (160 m cell edge), the vehicle
+    // does not know which turn/RSU comes next and floods Secrecy Forwarding to ALL N-1 neighbor RSUs.
+    if (isFloodingMode()) {
+        const double dCurr = mPredictor.distanceToRsu(current);
+        const bool movingAway = (mPrevCurrRsuDist >= 0.0 && dCurr > mPrevCurrRsuDist);
+        mPrevCurrRsuDist = dCurr;
+        if (!mFloodedForCurrentRsu && movingAway && dCurr >= mHandoverRadius) {
+            mFloodedForCurrentRsu = true;
+            mFloodSentAt = omnetpp::simTime();
+            const size_t flooded = mAgent->handover().requestFloodAllNeighbors();
+            if (mBroker) {
+                mBroker->recordFloodEvent(mFloodSentAt.dbl(), current, flooded, dCurr);
+            }
+            EV_INFO << mName << ": [Baseline 3 Naive Flood] exiting " << current
+                    << " (d_curr=" << dCurr << " m) -> flooded ALL " << flooded << " neighbor RSUs\n";
+            getParentModule()->bubble(("flood ALL " + std::to_string(flooded) + " RSUs").c_str());
+        }
+        return;
+    }
+
+    if (!mEnableCtra) {
         return;
     }
 
@@ -538,6 +567,56 @@ void VehicleTeeService::checkHandover()
         mAgent->handover().requestPrediction(target);
         // Allow 40 ms for Handover_Predict -> RSU_i TA -> Forwarding_Notice backhaul delivery to target RSU
         scheduleAt(omnetpp::simTime() + omnetpp::simtime_t(40, omnetpp::SIMTIME_MS), mReactiveForwardTimer);
+        return;
+    }
+
+    // Baseline 3: Naive proactive backhaul flooding (NO CTRA selective prediction).
+    // All N-1 neighbor RSUs were already pre-loaded when exiting the current RSU's cell edge.
+    // Upon entering the geometric handover zone (dTarget <= handoverRadius && dTarget <= dCurr),
+    // immediately send Forwarding_Request to the actual entered RSU.
+    if (isFloodingMode()) {
+        if (mAgent->handover().inFlight()) {
+            if ((omnetpp::simTime() - mRequestSentAt).dbl() >= 2.5) {
+                mRequestSentAt = omnetpp::simTime();
+                mAgent->handover().resendPrediction();
+                mAgent->handover().requestForwarding();
+            }
+            return;
+        }
+        if (!mReady) {
+            return;
+        }
+        const std::string current = mAgent->session().currentRsu();
+        if (current.empty()) {
+            return;
+        }
+        const auto targetOpt = mPredictor.findHandoverCandidate(current, mHandoverRadius);
+        if (!targetOpt) {
+            return;
+        }
+        const std::string target = *targetOpt;
+        if (!mAgent->handover().hasFloodedTarget(target)) {
+            mFloodedForCurrentRsu = true;
+            mFloodSentAt = omnetpp::simTime();
+            const size_t flooded = mAgent->handover().requestFloodAllNeighbors();
+            if (mBroker) {
+                mBroker->recordFloodEvent(mFloodSentAt.dbl(), current, flooded, mPredictor.distanceToRsu(current));
+            }
+        }
+        mLastPrefetchLeadMs = (mFloodSentAt > omnetpp::SimTime::ZERO)
+            ? (omnetpp::simTime() - mFloodSentAt).dbl() * 1000.0 : -1.0;
+        if (mLastPrefetchLeadMs >= 0.0) {
+            emit(mPrefetchLeadTimeSignal, mLastPrefetchLeadMs);
+        }
+        mHandoverFromRsu = current;
+        const double distM = mPredictor.distanceToRsu(target);
+        mRequestSentAt = omnetpp::simTime();
+        if (mBroker) {
+            mBroker->recordHandoverRequest(mRequestSentAt.dbl(), mHandoverFromRsu, target, distM);
+        }
+        EV_INFO << mName << ": [Baseline 3 Naive Flood] entering " << target
+                << " zone (dist=" << distM << " m) -> Forwarding_Request (flood_lead=" << mLastPrefetchLeadMs << " ms)\n";
+        mAgent->handover().requestForwardingTo(target);
         return;
     }
 

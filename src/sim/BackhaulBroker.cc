@@ -323,6 +323,19 @@ void BackhaulBroker::recordCtraPrediction(double tSec, const std::string& fromRs
     }
 }
 
+void BackhaulBroker::recordFloodEvent(double tSec, const std::string& fromRsu, size_t neighborsNotified,
+    double currDistM)
+{
+    ++mFloodEvents;
+    mFloodNoticesSent += static_cast<long>(neighborsNotified);
+    mPendingPrefetchReadySec = tSec;
+    if (mQuietTrace) {
+        std::printf("[EVAL t=%.3fs] Naive Flood #%ld: %s -> ALL %zu neighbor RSUs (d_curr=%.1f m, mode=BASELINE3_FLOODING)\n",
+            tSec, mFloodEvents, fromRsu.c_str(), neighborsNotified, currDistM);
+        std::fflush(stdout);
+    }
+}
+
 void BackhaulBroker::recordPrefetchReady(double tSec, const std::string& targetRsu, double /*rttMs*/)
 {
     if (targetRsu == mPendingPredTarget) {
@@ -380,6 +393,9 @@ void BackhaulBroker::recordHandoverComplete(double tSec, const std::string& from
         } else if (mHandoverMode == "reactive_secrecy_forwarding") {
             std::printf("[EVAL t=%.3fs] Reactive Handover #%d: %s -> %s (delay=%.2f ms, mode=BASELINE2_REACTIVE)\n",
                 tSec, rec.id, fromRsu.c_str(), targetRsu.c_str(), e2eDelayMs);
+        } else if (mHandoverMode == "flooding_secrecy_forwarding") {
+            std::printf("[EVAL t=%.3fs] Flooding Handover #%d: %s -> %s (delay=%.2f ms, flood_lead=%.0f ms, mode=BASELINE3_FLOODING)\n",
+                tSec, rec.id, fromRsu.c_str(), targetRsu.c_str(), e2eDelayMs, leadTimeMs);
         } else {
             std::printf("[EVAL t=%.3fs] Handover #%d: %s -> %s (delay=%.2f ms, prefetch_lead=%.0f ms, CTRA=%s)\n",
                 tSec, rec.id, fromRsu.c_str(), targetRsu.c_str(), e2eDelayMs, leadTimeMs,
@@ -649,7 +665,7 @@ void BackhaulBroker::exportMetricsAndReport()
             };
             row("metadata", "config_name", configName, "-", "OMNeT++ simulation configuration");
             row("metadata", "mode", mHilMode ? "HIL_OPTEE_HARDWARE" : "HOST_SIM", "-", "RSU Trusted Execution backend");
-            row("metadata", "handover_mode", mHandoverMode, "-", "Handover protocol mode (secrecy_forwarding | rebootstrap)");
+            row("metadata", "handover_mode", mHandoverMode, "-", "Handover protocol mode (secrecy_forwarding | rebootstrap | reactive_secrecy_forwarding | flooding_secrecy_forwarding)");
             row("metadata", "radio_technology", "5G_NR_Simu5G_CrowNet", "-", "V2X radio access stack");
             row("metadata", "otp_algorithm", algoName, "-", "Single run-wide OTP/MAC primitive");
             row("metadata", "sim_duration_s", fmt(simDurSec, 3), "s", "Total simulated time");
@@ -789,6 +805,12 @@ void BackhaulBroker::exportMetricsAndReport()
         std::printf("    CTRA Prediction                  : disabled (Baseline 2: reactive Secrecy Forwarding, no pre-fetch)\n");
         std::printf("    Reactive Secrecy Fwd Handovers   : %ld / %ld (%.1f%%) | delay mean=%.2f ms (min=%.2f, max=%.2f)\n",
             mHandoversCompleted, mHandoversAttempted, hoSuccessPct, hoSt.mean, hoSt.min, hoSt.max);
+    } else if (mHandoverMode == "flooding_secrecy_forwarding") {
+        const long wastedNotices = std::max(0L, mFloodNoticesSent - mHandoversCompleted);
+        std::printf("    CTRA Prediction                  : disabled (Baseline 3: naive flooding -> %ld notices, %ld wasted TA ECDHs)\n",
+            mFloodNoticesSent, wastedNotices);
+        std::printf("    Flooding Secrecy Fwd Handovers   : %ld / %ld (%.1f%%) | delay mean=%.2f ms (min=%.2f, max=%.2f) | lead=%.0f ms\n",
+            mHandoversCompleted, mHandoversAttempted, hoSuccessPct, hoSt.mean, hoSt.min, hoSt.max, leadSt.mean);
     } else {
         std::printf("    CTRA Prediction Accuracy         : %.1f%%  (%ld / %ld) | pre-fetch lead=%.0f ms | backhaul reduction=%.1f%%\n",
             ctraAccPct, mCtraPredictionsAccurate, mCtraPredictionsSent, leadSt.mean, backhaulReductionPct);

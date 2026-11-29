@@ -80,6 +80,29 @@ void HandoverClient::requestPrediction(const std::string& targetRsu)
     printDetail("Forwarding_Request to " + targetRsu + " held until requestForwarding()");
 }
 
+size_t HandoverClient::requestFloodAllNeighbors()
+{
+    if (!mSession.isActivated() || !mSession.ecdhKey()) {
+        return 0;
+    }
+
+    const Block tau = forwardingToken(mSession.kDg(), mSession.lastAuthSlot());
+    mFlooded.clear();
+    size_t count = 0;
+    for (const auto& [neighborRsu, keyDer] : mSession.neighborRsus()) {
+        if (neighborRsu.empty() || neighborRsu == mSession.currentRsu() || keyDer.empty()) {
+            continue;
+        }
+        PendingHandover handover;
+        handover.target = neighborRsu;
+        handover.keys = handoverKeys(ecdh(mSession.ecdhKey(), publicKeyFromDer(keyDer).get()), tau);
+        mFlooded[neighborRsu] = std::move(handover);
+        sendEncryptedPredict(neighborRsu);
+        ++count;
+    }
+    return count;
+}
+
 void HandoverClient::resendPrediction()
 {
     if (!mPending || !mSession.isActivated()) {
@@ -109,6 +132,17 @@ void HandoverClient::requestForwarding()
     printDetail("t_c = " + std::to_string(t));
 
     mSession.send(Forwarding_Request, mPending->target, 0, 0, "", pack(m));
+}
+
+void HandoverClient::requestForwardingTo(const std::string& targetRsu)
+{
+    const auto it = mFlooded.find(targetRsu);
+    if (it == mFlooded.end()) {
+        requestPrediction(targetRsu);
+    } else {
+        mPending = it->second;
+    }
+    requestForwarding();
 }
 
 void HandoverClient::onForwardingGranted(const ProtocolMsg& received)
@@ -174,6 +208,7 @@ void HandoverClient::onForwardingGranted(const ProtocolMsg& received)
     mSession.activateWithRsu(received.getSender(), m.kG, kDh, nextAuthSlot);
     mSession.setNeighborRsus(m.nextRsus);
     mPending.reset();
+    mFlooded.clear();
 
     trace::keep(mSession.name(), "K_g", mSession.groupKey(), mSession.name());
     trace::keep(mSession.name(), "K_dg", mSession.kDg(), mSession.name());

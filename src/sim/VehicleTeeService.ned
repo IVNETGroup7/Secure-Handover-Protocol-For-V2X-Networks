@@ -27,7 +27,7 @@ simple VehicleTeeService like IApp
         double bootstrapTimeout @unit(s) = default(6s); // max wait for bootstrap completion before failing simulation
         double dataInterval @unit(s) = default(100ms);  // Secure_Data period (10 Hz, as CAMs)
         int dataSize @unit(B) = default(200B);          // SmartData value per Secure_Data
-        string handoverMode = default("secrecy_forwarding"); // "secrecy_forwarding" (full), "rebootstrap" (Baseline 1), or "reactive_secrecy_forwarding" (Baseline 2)
+        string handoverMode = default("secrecy_forwarding"); // "secrecy_forwarding" (full), "rebootstrap" (Baseline 1), "reactive_secrecy_forwarding" (Baseline 2), or "flooding_secrecy_forwarding" (Baseline 3)
         bool enableCtra = default(true);                // CTRA trajectory predictor selects single target RSU & pre-fetches
         double predictionHorizon @unit(s) = default(8.0s);  // CTRA lookahead horizon
         double predictionStep @unit(s) = default(0.1s);     // CTRA integration step

@@ -1,6 +1,6 @@
 #include "tee_session.h"
 #include "Trace.h"
-#include "../ta/codec.h"
+#include "codec.h"
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -12,7 +12,7 @@ extern "C" {
 #include <tee_client_api.h>
 }
 #else
-#include "../ta/gateway_session.h"
+#include "gateway_session.h"
 #endif
 
 namespace

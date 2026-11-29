@@ -38,16 +38,15 @@ else
     CC  ?= gcc
 endif
 
-COMMON_DIR := ../common
-PROTOCOL_DIR := ../protocol
-NET_DIR := ../net
 ROOT := ..
+INC_ROOT := $(ROOT)/include
+SRC_ROOT := $(ROOT)/src
 BUILD := build_$(TEE_MODE)_$(PLATFORM)
 
 COMMON_FLAGS := -O2 -g -Wall -Wextra $(CPU_FLAGS)
-Host_Include := -Ihost -Iinclude -Ita -I$(COMMON_DIR) -I$(PROTOCOL_DIR) -I$(NET_DIR)
-Host_Cpp_Files := $(wildcard host/*.cpp)
-Host_Protocol_Files := $(wildcard $(COMMON_DIR)/*.cpp $(PROTOCOL_DIR)/*.cpp $(NET_DIR)/*.cpp)
+Host_Include := -I$(INC_ROOT)/gateway -I$(INC_ROOT)/ta -I$(INC_ROOT)/common -I$(INC_ROOT)/protocol -I$(INC_ROOT)/net
+Host_Cpp_Files := $(wildcard $(SRC_ROOT)/gateway/*.cpp)
+Host_Protocol_Files := $(wildcard $(SRC_ROOT)/common/*.cpp $(SRC_ROOT)/protocol/*.cpp $(SRC_ROOT)/net/*.cpp)
 
 ifeq ($(TEE_MODE),OPTEE)
     Host_Defines := -DUSE_OPTEE
@@ -56,18 +55,18 @@ ifeq ($(TEE_MODE),OPTEE)
     ifeq ($(CROSS_COMPILE),)
         Host_Link_Flags += -Wl,-rpath,$(TEEC_EXPORT)/lib
     endif
-    Extra_Ta_Files := ta/codec.cpp
+    Extra_Ta_Files := $(SRC_ROOT)/ta/codec.cpp
 else
     Host_Defines :=
     Host_Link_Flags := -lssl -lcrypto -lpthread
-    Extra_Ta_Files := ta/codec.cpp ta/crypto_tee.cpp ta/gateway_session.cpp
+    Extra_Ta_Files := $(SRC_ROOT)/ta/codec.cpp $(SRC_ROOT)/ta/crypto_tee.cpp $(SRC_ROOT)/ta/gateway_session.cpp
 endif
 
 Host_Cpp_Flags := $(COMMON_FLAGS) $(Host_Include) $(Host_Defines) -std=c++17 -MMD -MP
 
-Host_Objects := $(patsubst host/%.cpp,$(BUILD)/host/%.o,$(Host_Cpp_Files)) \
-                $(patsubst ta/%.cpp,$(BUILD)/ta_sim/%.o,$(Extra_Ta_Files)) \
-                $(patsubst ../%.cpp,$(BUILD)/common/%.o,$(Host_Protocol_Files))
+Host_Objects := $(patsubst $(SRC_ROOT)/gateway/%.cpp,$(BUILD)/gateway/%.o,$(Host_Cpp_Files)) \
+                $(patsubst $(SRC_ROOT)/ta/%.cpp,$(BUILD)/ta_sim/%.o,$(Extra_Ta_Files)) \
+                $(patsubst $(SRC_ROOT)/%.cpp,$(BUILD)/common/%.o,$(Host_Protocol_Files))
 
 .PHONY: all ta run caps hil-quad rpi3 vm clean
 
@@ -87,15 +86,15 @@ endif
 app: $(Host_Objects)
 	$(CXX) $(COMMON_FLAGS) $^ -o $@ $(Host_Link_Flags)
 
-$(BUILD)/host/%.o: host/%.cpp include/gateway_ta.h
+$(BUILD)/gateway/%.o: $(SRC_ROOT)/gateway/%.cpp $(INC_ROOT)/gateway/gateway_ta.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(Host_Cpp_Flags) -c $< -o $@
 
-$(BUILD)/ta_sim/%.o: ta/%.cpp include/gateway_ta.h
+$(BUILD)/ta_sim/%.o: $(SRC_ROOT)/ta/%.cpp $(INC_ROOT)/gateway/gateway_ta.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(Host_Cpp_Flags) -c $< -o $@
 
-$(BUILD)/common/%.o: ../%.cpp
+$(BUILD)/common/%.o: $(SRC_ROOT)/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(Host_Cpp_Flags) -c $< -o $@
 
@@ -129,8 +128,10 @@ vm:
 	@$(CURDIR)/vm-make.sh $(or $(VM_ARGS),run)
 
 clean:
-	rm -rf build_* app ta/*.o ta/*.d ta/*.ta ta/*.elf ta/*.dmp ta/*.map \
-		../common/*.o ../common/.*.cmd ../common/*.d \
+	rm -rf build_* app ta/*.o ta/*.d ta/.*.cmd \
+		ta/*.ta ta/*.elf ta/*.dmp ta/*.map ta/ta.lds ta/dyn_list \
+		$(SRC_ROOT)/ta/*.o $(SRC_ROOT)/ta/*.d $(SRC_ROOT)/ta/.*.cmd \
+		$(SRC_ROOT)/common/*.o $(SRC_ROOT)/common/.*.cmd $(SRC_ROOT)/common/*.d \
 		gateway.sealed* rsu*.sealed*
 
 -include $(Host_Objects:.o=.d)

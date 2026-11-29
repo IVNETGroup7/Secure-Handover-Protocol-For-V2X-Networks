@@ -8,8 +8,9 @@ endif
 include $(CONFIGFILE)
 
 REPO_ROOT    := $(abspath ..)
+INC_ROOT     := $(REPO_ROOT)/include
+SRC_ROOT     := $(REPO_ROOT)/src
 CROWNET_ROOT := $(abspath deps/crownet)
-GATEWAY_ROOT := $(REPO_ROOT)/rsu-optee-gateway
 BUILD_DIR    := $(abspath build)
 TARGET       := $(BUILD_DIR)/libtee_v2x.so
 
@@ -24,34 +25,33 @@ SIMU5G_SRC   := $(CROWNET_ROOT)/simu5g/src
 CROWNET_SRC  := $(CROWNET_ROOT)/crownet/src
 
 PROTO_SRCS := \
-	$(wildcard $(REPO_ROOT)/common/*.cpp) \
-	$(wildcard $(REPO_ROOT)/protocol/*.cpp) \
-	$(wildcard $(REPO_ROOT)/net/*.cpp) \
-	$(GATEWAY_ROOT)/host/packet_manager.cpp \
-	$(GATEWAY_ROOT)/host/tee_session.cpp \
-	$(GATEWAY_ROOT)/host/benchmark.cpp \
-	$(GATEWAY_ROOT)/ta/codec.cpp \
-	$(GATEWAY_ROOT)/ta/crypto_tee.cpp \
-	$(GATEWAY_ROOT)/ta/gateway_session.cpp
+	$(wildcard $(SRC_ROOT)/common/*.cpp) \
+	$(wildcard $(SRC_ROOT)/protocol/*.cpp) \
+	$(wildcard $(SRC_ROOT)/net/*.cpp) \
+	$(SRC_ROOT)/gateway/packet_manager.cpp \
+	$(SRC_ROOT)/gateway/tee_session.cpp \
+	$(SRC_ROOT)/gateway/benchmark.cpp \
+	$(SRC_ROOT)/ta/codec.cpp \
+	$(SRC_ROOT)/ta/crypto_tee.cpp \
+	$(SRC_ROOT)/ta/gateway_session.cpp
 
 SIM_SRCS := \
-	$(abspath src/BackhaulBroker.cc) \
-	$(abspath src/CtraPredictor.cc) \
-	$(abspath src/TeeRsuService.cc) \
-	$(abspath src/VehicleTeeService.cc)
+	$(SRC_ROOT)/sim/BackhaulBroker.cc \
+	$(SRC_ROOT)/sim/CtraPredictor.cc \
+	$(SRC_ROOT)/sim/TeeRsuService.cc \
+	$(SRC_ROOT)/sim/VehicleTeeService.cc
 
 OBJS := \
-	$(patsubst $(REPO_ROOT)/%.cpp,$(BUILD_DIR)/obj/%.o,$(PROTO_SRCS)) \
-	$(patsubst $(abspath src)/%.cc,$(BUILD_DIR)/obj/sim/%.o,$(SIM_SRCS))
+	$(patsubst $(SRC_ROOT)/%.cpp,$(BUILD_DIR)/obj/%.o,$(PROTO_SRCS)) \
+	$(patsubst $(SRC_ROOT)/%.cc,$(BUILD_DIR)/obj/%.o,$(SIM_SRCS))
 
 INCLUDES := \
-	-I$(abspath src) \
-	-I$(REPO_ROOT)/common \
-	-I$(REPO_ROOT)/protocol \
-	-I$(REPO_ROOT)/net \
-	-I$(GATEWAY_ROOT)/include \
-	-I$(GATEWAY_ROOT)/host \
-	-I$(GATEWAY_ROOT)/ta \
+	-I$(INC_ROOT)/sim \
+	-I$(INC_ROOT)/common \
+	-I$(INC_ROOT)/protocol \
+	-I$(INC_ROOT)/net \
+	-I$(INC_ROOT)/gateway \
+	-I$(INC_ROOT)/ta \
 	-I$(OMNETPP_INCL_DIR) \
 	-I$(INET_SRC) \
 	-I$(ARTERY_SRC) \
@@ -90,11 +90,11 @@ $(TARGET): $(OBJS)
 	@mkdir -p $(dir $@)
 	$(CXX) -o $@ $(OBJS) $(LDFLAGS_ALL)
 
-$(BUILD_DIR)/obj/%.o: $(REPO_ROOT)/%.cpp
+$(BUILD_DIR)/obj/%.o: $(SRC_ROOT)/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS_ALL) -c $< -o $@
 
-$(BUILD_DIR)/obj/sim/%.o: $(abspath src)/%.cc
+$(BUILD_DIR)/obj/%.o: $(SRC_ROOT)/%.cc
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS_ALL) -c $< -o $@
 

@@ -50,6 +50,24 @@ void BootstrapClient::start(BootstrapCallback onCompleted)
     }
 }
 
+void BootstrapClient::restartForRsu(const std::string& targetRsu, BootstrapCallback onCompleted)
+{
+    if (onCompleted) {
+        mOnCompleted = std::move(onCompleted);
+    }
+    mSession.clearActiveKeys();
+    mPendingKdg.clear();
+    mAuthReqOtp = {};
+    mActiveOtp = {};
+    mOtpSlot = 0;
+    mEsaPublicKey.clear();
+    mAuthDe.clear();
+    mKde.clear();
+    mConfig.targetRsu = targetRsu;
+    mStarted = true;
+    ptpRequest();
+}
+
 void BootstrapClient::handleMessage(const ProtocolMsg& msg)
 {
     if (mSession.isActivated()) {

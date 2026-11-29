@@ -296,9 +296,11 @@ void BackhaulBroker::recordVehicleTx(MessageType type, size_t wireBytes, int ser
 
 void BackhaulBroker::recordBootstrapTiming(double startSec, double readySec)
 {
-    mBootstrapped = true;
-    mBootstrapStartSec = startSec;
-    mBootstrapReadySec = readySec;
+    if (!mBootstrapped) {
+        mBootstrapped = true;
+        mBootstrapStartSec = startSec;
+        mBootstrapReadySec = readySec;
+    }
     if (mQuietTrace) {
         std::printf("[EVAL t=%.3fs] Bootstrap complete (delay=%.2f ms)\n",
             readySec, (readySec - startSec) * 1000.0);
@@ -372,9 +374,14 @@ void BackhaulBroker::recordHandoverComplete(double tSec, const std::string& from
     mHandoverRecords.push_back(rec);
 
     if (mQuietTrace) {
-        std::printf("[EVAL t=%.3fs] Handover #%d: %s -> %s (delay=%.2f ms, prefetch_lead=%.0f ms, CTRA=%s)\n",
-            tSec, rec.id, fromRsu.c_str(), targetRsu.c_str(), e2eDelayMs, leadTimeMs,
-            accurate ? "HIT" : "MISS");
+        if (mHandoverMode == "rebootstrap") {
+            std::printf("[EVAL t=%.3fs] Re-Bootstrap Handover #%d: %s -> %s (delay=%.2f ms, mode=BASELINE1_REBOOTSTRAP)\n",
+                tSec, rec.id, fromRsu.c_str(), targetRsu.c_str(), e2eDelayMs);
+        } else {
+            std::printf("[EVAL t=%.3fs] Handover #%d: %s -> %s (delay=%.2f ms, prefetch_lead=%.0f ms, CTRA=%s)\n",
+                tSec, rec.id, fromRsu.c_str(), targetRsu.c_str(), e2eDelayMs, leadTimeMs,
+                accurate ? "HIT" : "MISS");
+        }
         std::fflush(stdout);
     }
 
@@ -626,7 +633,7 @@ void BackhaulBroker::exportMetricsAndReport()
     const double ctraAccPct = (mCtraPredictionsSent > 0)
         ? (100.0 * static_cast<double>(mCtraPredictionsAccurate) / static_cast<double>(mCtraPredictionsSent)) : 0.0;
     const int numCandidateNeighbors = std::max(1, static_cast<int>(mRsus.size()) - 1);
-    const double backhaulReductionPct = (numCandidateNeighbors > 1)
+    const double backhaulReductionPct = (mHandoverMode == "secrecy_forwarding" && mCtraPredictionsSent > 0 && numCandidateNeighbors > 1)
         ? (100.0 * static_cast<double>(numCandidateNeighbors - 1) / static_cast<double>(numCandidateNeighbors)) : 0.0;
 
     // 1. Write summary CSV
@@ -639,6 +646,7 @@ void BackhaulBroker::exportMetricsAndReport()
             };
             row("metadata", "config_name", configName, "-", "OMNeT++ simulation configuration");
             row("metadata", "mode", mHilMode ? "HIL_OPTEE_HARDWARE" : "HOST_SIM", "-", "RSU Trusted Execution backend");
+            row("metadata", "handover_mode", mHandoverMode, "-", "Handover protocol mode (secrecy_forwarding | rebootstrap)");
             row("metadata", "radio_technology", "5G_NR_Simu5G_CrowNet", "-", "V2X radio access stack");
             row("metadata", "otp_algorithm", algoName, "-", "Single run-wide OTP/MAC primitive");
             row("metadata", "sim_duration_s", fmt(simDurSec, 3), "s", "Total simulated time");
@@ -767,13 +775,19 @@ void BackhaulBroker::exportMetricsAndReport()
         upSt.mean, upSt.p95, taSt.mean, taSt.p95, taSt.max);
     std::printf("    Latency Jitter / IPDV (ms)       : mean=%.2f  p95=%.2f  max=%.2f\n",
         jitSt.mean, jitSt.p95, jitSt.max);
-    std::printf("  [Bootstrap, CTRA Prediction & Secrecy Forwarding Handover]\n");
-    std::printf("    Bootstrap / Operator E2E Delay   : %.2f ms (OT) | %.2f ms (Operator Active_03)\n",
-        bootstrapMs, operatorConfirmMs);
-    std::printf("    CTRA Prediction Accuracy         : %.1f%%  (%ld / %ld) | pre-fetch lead=%.0f ms | backhaul reduction=%.1f%%\n",
-        ctraAccPct, mCtraPredictionsAccurate, mCtraPredictionsSent, leadSt.mean, backhaulReductionPct);
-    std::printf("    Secrecy Forwarding Handovers     : %ld / %ld (%.1f%%) | delay mean=%.2f ms (min=%.2f, max=%.2f)\n",
-        mHandoversCompleted, mHandoversAttempted, hoSuccessPct, hoSt.mean, hoSt.min, hoSt.max);
+    std::printf("  [Bootstrap, CTRA Prediction & Handover (%s)]\n", mHandoverMode.c_str());
+    std::printf("    Bootstrap / Operator E2E Delay   : %.2f ms (OT) | %.2f ms (Operator Active_03, total=%zu)\n",
+        bootstrapMs, operatorConfirmMs, mOperator ? mOperator->confirmationsReceived() : static_cast<size_t>(0));
+    if (mHandoverMode == "rebootstrap") {
+        std::printf("    CTRA Prediction                  : disabled (Baseline 1: full IT+OT re-bootstrap)\n");
+        std::printf("    Re-Bootstrap Handovers           : %ld / %ld (%.1f%%) | delay mean=%.2f ms (min=%.2f, max=%.2f)\n",
+            mHandoversCompleted, mHandoversAttempted, hoSuccessPct, hoSt.mean, hoSt.min, hoSt.max);
+    } else {
+        std::printf("    CTRA Prediction Accuracy         : %.1f%%  (%ld / %ld) | pre-fetch lead=%.0f ms | backhaul reduction=%.1f%%\n",
+            ctraAccPct, mCtraPredictionsAccurate, mCtraPredictionsSent, leadSt.mean, backhaulReductionPct);
+        std::printf("    Secrecy Forwarding Handovers     : %ld / %ld (%.1f%%) | delay mean=%.2f ms (min=%.2f, max=%.2f)\n",
+            mHandoversCompleted, mHandoversAttempted, hoSuccessPct, hoSt.mean, hoSt.min, hoSt.max);
+    }
     std::printf("    Handover Interruption Time (HIT) : mean=%.2f ms  max=%.2f ms\n", hitSt.mean, hitSt.max);
     std::printf("  [5G NR Radio Layer (Simu5G)]\n");
     std::printf("    5G NR X2 Radio Handovers         : %zu\n", mNrHandovers.size());

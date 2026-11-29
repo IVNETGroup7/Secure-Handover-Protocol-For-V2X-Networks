@@ -217,3 +217,28 @@ bool CtraPredictor::shouldExecuteHandover(const std::string& currentRsu, const s
     return dTarget <= dCurr;
 }
 
+std::optional<std::string> CtraPredictor::findHandoverCandidate(const std::string& currentRsu,
+    double handoverRadius) const
+{
+    if (mSamples == 0 || mCandidates.size() < 2) {
+        return std::nullopt;
+    }
+    const RsuCandidate* curr = findRsu(currentRsu);
+    const double dCurr = curr ? euclidean(mState.x, mState.y, curr->x, curr->y)
+                              : std::numeric_limits<double>::infinity();
+
+    std::optional<std::string> best;
+    double bestDist = std::numeric_limits<double>::infinity();
+    for (const auto& candidate : mCandidates) {
+        if (candidate.name == currentRsu) {
+            continue;
+        }
+        const double dCand = euclidean(mState.x, mState.y, candidate.x, candidate.y);
+        if (dCand <= handoverRadius && dCand <= dCurr && dCand < bestDist) {
+            bestDist = dCand;
+            best = candidate.name;
+        }
+    }
+    return best;
+}
+

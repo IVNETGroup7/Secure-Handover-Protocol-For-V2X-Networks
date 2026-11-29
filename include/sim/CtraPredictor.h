@@ -79,6 +79,9 @@ class CtraPredictor
         bool shouldExecuteHandover(const std::string& currentRsu, const std::string& targetRsu,
             double handoverRadius) const;
 
+        // Closest candidate RSU (excluding currentRsu) inside handoverRadius and closer than currentRsu (Baseline 1)
+        std::optional<std::string> findHandoverCandidate(const std::string& currentRsu, double handoverRadius) const;
+
         double distanceToRsu(const std::string& rsuName) const;
 
     private:

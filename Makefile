@@ -8,7 +8,7 @@
 
 OTP ?= ascon
 
-.PHONY: all build run test vm vm-hil rpi3 sim hil-quad clean help
+.PHONY: all build run test vm vm-hil rpi3 sim sim-baseline1 hil-quad hil-baseline1 hil-baselines clean help
 
 all: build
 
@@ -30,9 +30,21 @@ rpi3:
 sim:
 	./artery-sim/run-sim.sh --rebuild --otp "$(OTP)" $(if $(GUI),--gui) $(if $(CSV_PREFIX),--csv-prefix "$(CSV_PREFIX)") $(if $(QUIET),--quiet) $(if $(VERBOSE),--verbose)
 
+sim-baseline1:
+	./artery-sim/run-sim.sh --rebuild --config $(if $(GUI),NR_5G_Baseline1_GUI,NR_5G_Baseline1) --otp "$(OTP)" $(if $(GUI),--gui) $(if $(CSV_PREFIX),--csv-prefix "$(CSV_PREFIX)") $(if $(VERBOSE),--verbose)
+
 hil-quad:
 	@test -n "$(HIL_IFACE)" || { echo "error: pass HIL_IFACE=<host_nic> (e.g. make hil-quad HIL_IFACE=enp3s0)" >&2; exit 2; }
 	./artery-sim/run-hil-quad.sh --rebuild --iface "$(HIL_IFACE)" --otp "$(OTP)" $(if $(GUI),--gui) $(if $(CSV_PREFIX),--csv-prefix "$(CSV_PREFIX)") $(if $(VERBOSE),--verbose)
+
+hil-baseline1:
+	@test -n "$(HIL_IFACE)" || { echo "error: pass HIL_IFACE=<host_nic> (e.g. make hil-baseline1 HIL_IFACE=enp3s0)" >&2; exit 2; }
+	./artery-sim/run-hil-baseline1.sh --rebuild --iface "$(HIL_IFACE)" --otp "$(OTP)" $(if $(GUI),--gui) $(if $(CSV_PREFIX),--csv-prefix "$(CSV_PREFIX)") $(if $(VERBOSE),--verbose)
+
+hil-baselines:
+	@test -n "$(HIL_IFACE)" || { echo "error: pass HIL_IFACE=<host_nic> PI_IP=<pi_ip>" >&2; exit 2; }
+	@test -n "$(PI_IP)" || { echo "error: pass PI_IP=<pi_ip> HIL_IFACE=<host_nic>" >&2; exit 2; }
+	./artery-sim/run-hil-baselines.sh --rebuild --iface "$(HIL_IFACE)" --pi-ip "$(PI_IP)" --otp "$(OTP)" $(if $(BASELINES),--baselines "$(BASELINES)") $(if $(RUNS),--runs "$(RUNS)") $(if $(GUI),--gui) $(if $(CSV_PREFIX),--suite-prefix "$(CSV_PREFIX)") $(if $(VERBOSE),--verbose)
 
 clean:
 	$(MAKE) -C rsu-optee-gateway clean
@@ -47,5 +59,8 @@ help:
 	@echo "  make vm-hil [OTP=ascon|poly1305]          Run quad-RSU (rsu[0]..rsu[3]) in optee-arm64-vm (pair with HIL_IFACE=virbr0)"
 	@echo "  make rpi3 [PI_IP=<ip>]                    Cross-compile & deploy .ta + ./app for Raspberry Pi 3"
 	@echo "  make sim [OTP=ascon|poly1305] [GUI=1] [QUIET=1] [CSV_PREFIX=<path>]  Run CrowNet 5G NR simulation (NR_5G) + export CSVs"
+	@echo "  make sim-baseline1 [OTP=ascon|poly1305] [GUI=1] [CSV_PREFIX=<path>]  Run Baseline 1 (full re-bootstrap) 5G NR simulation"
 	@echo "  make hil-quad HIL_IFACE=<nic> [OTP=...] [GUI=1] [VERBOSE=1] [CSV_PREFIX=<path>]  Run 5G NR HIL_RPi3_QuadRsu + export CSVs"
+	@echo "  make hil-baseline1 HIL_IFACE=<nic> [OTP=...] [GUI=1] [CSV_PREFIX=<path>]  Run standalone Baseline 1 5G NR RPi3 HIL"
+	@echo "  make hil-baselines HIL_IFACE=<nic> PI_IP=<ip> [OTP=...] [RUNS=1] [BASELINES=baseline1,full]  Run sequential RPi3 HIL baseline suite"
 	@echo "  make clean                                Clean build artifacts, sealed state files, and simulation results"

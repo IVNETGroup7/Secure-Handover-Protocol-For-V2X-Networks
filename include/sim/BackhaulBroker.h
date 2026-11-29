@@ -70,6 +70,7 @@ class BackhaulBroker : public omnetpp::cSimpleModule
         // Academic V2X & TEE Evaluation Instrumentation Hooks
         // =====================================================================
         void setHilMode(bool hil) { mHilMode = mHilMode || hil; }
+        void setHandoverMode(const std::string& mode) { mHandoverMode = mode; }
         void recordVehicleTx(MessageType type, size_t wireBytes, int servingGnbId);
         void recordBootstrapTiming(double startSec, double readySec);
         void recordCtraPrediction(double tSec, const std::string& fromRsu, const std::string& predictedRsu,
@@ -155,6 +156,7 @@ class BackhaulBroker : public omnetpp::cSimpleModule
         std::optional<OtpAlgo> mOtpAlgo;
         bool mQuietTrace = false;
         bool mHilMode = false;
+        std::string mHandoverMode = "secrecy_forwarding";
         std::map<std::string, RsuCallback> mRsus;           // RSU -> what reaches it
         std::map<std::string, Bytes> mGatewayKeys;          // RSU -> CY_g
         std::map<std::string, Bytes> mGatewayCerts;         // RSU -> CA-signed DER X.509 certificate

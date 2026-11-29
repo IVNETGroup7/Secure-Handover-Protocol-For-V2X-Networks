@@ -46,6 +46,8 @@ class BootstrapClient
 
         void trigger();
         void start(BootstrapCallback onCompleted = nullptr);
+        // Tear down the active RSU session and execute a full Phase B/C OT re-bootstrap with targetRsu (Baseline 1)
+        void restartForRsu(const std::string& targetRsu, BootstrapCallback onCompleted = nullptr);
         void setFailureCallback(BootstrapFailureCallback onFailed) { mOnFailed = std::move(onFailed); }
         void handleMessage(const ProtocolMsg& msg);
 

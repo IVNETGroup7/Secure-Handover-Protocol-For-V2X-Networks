@@ -6,7 +6,7 @@ The physical testbed uses a **Raspberry Pi 3 Model B** running **OP-TEE OS** for
 
 For development without physical RPi3 hardware, a complementary **libvirt/KVM VM (`optee-arm64-vm`)** workflow (`setup-vm.sh`, `make vm`, `make vm-hil`) provides the same 4-RSU `./app` environment over the host `virbr0` bridge.
 
-Once bootstrapped with `rsu[0]`, the vehicle's purely kinematic **CTRA (Constant Turn Rate and Acceleration)** trajectory predictor (`CtraPredictor`, in Normal World on the vehicle) selects the single most likely next RSU and triggers selective **Secrecy Forwarding** token pre-fetching (`Handover_Predict` → `Forwarding_Notice`) exclusively with that target RSU, completing handovers (`rsu[0] → rsu[1] → rsu[2] → rsu[3]`) over **5G NR** without contacting the ESA or performing a new bootstrap ([`common/Handover.h`](common/Handover.h)). For a deep reference covering every test, C++ class, cryptographic equation, wire frame, and expected output, see [TESTS.md](TESTS.md).
+Once bootstrapped with `rsu[0]`, the vehicle's purely kinematic **CTRA (Constant Turn Rate and Acceleration)** trajectory predictor (`CtraPredictor`, in Normal World on the vehicle) selects the single most likely next RSU and triggers selective **Secrecy Forwarding** token pre-fetching (`Handover_Predict` → `Forwarding_Notice`) exclusively with that target RSU, completing handovers (`rsu[0] → rsu[1] → rsu[2] → rsu[3]`) over **5G NR** without contacting the ESA or performing a new bootstrap ([`include/common/Handover.h`](include/common/Handover.h)). For a deep reference covering every test, C++ class, cryptographic equation, wire frame, and expected output, see [TESTS.md](TESTS.md).
 
 ---
 
@@ -14,12 +14,10 @@ Once bootstrapped with `rsu[0]`, the vehicle's purely kinematic **CTRA (Constant
 
 | Path | Contents |
 |---|---|
-| [`Makefile`](Makefile) | Top-level entrypoints (`build`, `run`, `vm`, `vm-hil`, `rpi3`, `sim`, `hil-quad`, `clean`, `help`) |
-| [`common/`](common) | Protocol messages, binary codecs, crypto primitives, unified OTP (`Ascon` / `Poly1305`), `SimTime`, tracing, vehicle traits, `SmartData`, `Handover` equations |
-| [`protocol/`](protocol) | Vehicle protocol stack (`VehicleSession`, `BootstrapClient`, `HandoverClient`, `SecureDataClient`, `VehicleAgent`), IT `HumanOperator`, and `ExternalSecurityAgent` |
-| [`net/`](net) | Raw Layer-2 Ethernet sockets (`RawSocket`) and framing/demux/fragmentation (`Link`) |
-| [`rsu-optee-gateway/`](rsu-optee-gateway) | OP-TEE RSU gateway: `include/gateway_ta.h`, `ta/` (Secure World TA), `host/` (Normal World `./app` self-test & `rsu` daemon, `Benchmark`, `PacketManager`, `TeeSession`), `build-rpi3.sh`, `vm-make.sh` |
-| [`artery-sim/`](artery-sim) | Host-PC CrowNet 5G NR (OMNeT++ 6.3 + INET 4 + Artery + Simu5G + SUMO) 4-RSU Manhattan Grid simulation (`Dockerfile.crownet`, `Makefile`, `setup_artery.sh`, `run-sim.sh`, `run-hil-quad.sh`, `CtraPredictor`, `scenario/`, `src/`) |
+| [`Makefile`](Makefile) | Top-level entrypoints (`build`, `run`, `vm`, `vm-hil`, `rpi3`, `sim`, `sim-baseline1`, `hil-quad`, `hil-baseline1`, `hil-baselines`, `clean`, `help`) |
+| [`include/`](include) & [`src/`](src) | All C++17 headers (`include/<domain>/`) and implementations (`src/<domain>/`): `common/` (crypto, OTP `Ascon`/`Poly1305`, `SmartData`, `Handover`, codecs, `Trace`, `Traits`), `net/` (`RawSocket`, `Link`), `protocol/` (`VehicleAgent`, `BootstrapClient`, `HandoverClient`, `SecureDataClient`, `HumanOperator`, `ExternalSecurityAgent`), `gateway/` (RSU Normal World `PacketManager`, `TeeSession`, `Benchmark`, `selftest`, `rsu_node`, shared `gateway_ta.h`), `ta/` (OP-TEE Secure World TA `GatewayTaSession`, `crypto_tee`, `codec`, `ta_entry`), and `sim/` (CrowNet 5G NR / OMNeT++ modules + `CtraPredictor` + `.ned` files) |
+| [`rsu-optee-gateway/`](rsu-optee-gateway) | OP-TEE RSU gateway build & deployment scripts (`Makefile`, `ta/Makefile`, `ta/sub.mk`, `build-rpi3.sh`, `vm-make.sh`, `rpi3-sdk/`) |
+| [`artery-sim/`](artery-sim) | Host-PC CrowNet 5G NR (OMNeT++ 6.3 + INET 4 + Artery + Simu5G + SUMO) container, `Makefile`, `setup_artery.sh`, launchers (`run-sim.sh`, `run-hil-quad.sh`, `run-hil-baseline1.sh`, `run-hil-baselines.sh`), and `scenario/` |
 | [`setup-vm.sh`](setup-vm.sh) | Sets up the complementary Ubuntu 24.04 libvirt/KVM VM (`optee-arm64-vm`) with OP-TEE DevKit & `libteec` |
 | [`rsu-quad-ssh.sh`](rsu-quad-ssh.sh) | Launches 4 concurrent `rsu[0]`..`rsu[3]` OP-TEE gateway sessions on the Raspberry Pi 3 over SSH |
 | [`TESTS.md`](TESTS.md) | Comprehensive reference of every test, simulation, HIL setup, class, wire format, and expected output |
@@ -61,7 +59,10 @@ make vm-hil [OTP=ascon|poly1305] # launch 4-RSU daemon inside VM (pair with: mak
 | `make vm-hil` | `OTP=ascon\|poly1305` *(default `ascon`)* | Starts 4 concurrent `rsu[0]`..`rsu[3]` processes inside `optee-arm64-vm` (pair with `HIL_IFACE=virbr0` on host) |
 | `make rpi3` | `PI_IP=<ip>` *(optional)* | Cross-compiles the `.ta` and `./app` for Raspberry Pi 3 (`-mcpu=cortex-a53`) and deploys via SSH when `PI_IP` is set |
 | `make sim` | `OTP=ascon\|poly1305` *(default `ascon`)*, `GUI=1`, `QUIET=1`, `CSV_PREFIX=<path>` | Rebuilds `libtee_v2x.so`, runs CrowNet 5G NR `NR_5G` (or `NR_5G_GUI`), prints the V2X Evaluation Report, and exports 3 CSV files |
-| `make hil-quad` | `HIL_IFACE=<nic>` *(required)*, `OTP=ascon\|poly1305`, `GUI=1`, `VERBOSE=1`, `CSV_PREFIX=<path>` | Rebuilds `libtee_v2x.so`, runs 5G NR `HIL_RPi3_QuadRsu` (focused output by default; pass `VERBOSE=1` for full crypto trace), and exports 3 CSV files |
+| `make sim-baseline1` | `OTP=ascon\|poly1305` *(default `ascon`)*, `GUI=1`, `CSV_PREFIX=<path>` | Runs **Baseline 1** (`NR_5G_Baseline1`: full Operator+ESA+OP-TEE re-bootstrap at every RSU boundary, no Secrecy Forwarding, no CTRA) |
+| `make hil-quad` | `HIL_IFACE=<nic>` *(required)*, `OTP=ascon\|poly1305`, `GUI=1`, `VERBOSE=1`, `CSV_PREFIX=<path>` | Rebuilds `libtee_v2x.so`, runs standalone 5G NR `HIL_RPi3_QuadRsu` (focused output by default; pass `VERBOSE=1` for full crypto trace), and exports 3 CSV files |
+| `make hil-baseline1` | `HIL_IFACE=<nic>` *(required)*, `OTP=ascon\|poly1305`, `GUI=1`, `VERBOSE=1`, `CSV_PREFIX=<path>` | Runs standalone **Baseline 1** 5G NR RPi3 HIL (`HIL_RPi3_QuadRsu_Baseline1`: full re-bootstrap on all 4 physical RPi3 OP-TEE RSUs) |
+| `make hil-baselines` | `HIL_IFACE=<nic>` *(required)*, `PI_IP=<ip>` *(required)*, `OTP=ascon\|poly1305`, `RUNS=1`, `BASELINES=baseline1,full` | Runs the sequential multi-baseline RPi3 5G NR HIL suite (`baseline1` → `full`), auto-restarting the 4 Pi RSUs per run and writing per-run outputs + `<suite>-comparison.csv` |
 | `make clean` | — | Removes build outputs, `*.sealed*` state files, and simulation result artifacts |
 
 ---
@@ -169,7 +170,7 @@ CrowNet drives SUMO mobility around the **400 m × 400 m Manhattan Grid** (`20 m
 
 ---
 
-## 4. CTRA Pre-Fetch & Secrecy Forwarding (`common/Handover.h`, `artery-sim/src/CtraPredictor.h`)
+## 4. CTRA Pre-Fetch & Secrecy Forwarding (`include/common/Handover.h`, `include/sim/CtraPredictor.h`)
 
 At startup, neighboring RSUs exchange CA-signed certificates inside their TrustZone TAs (`TA_GATEWAY_CMD_REGISTER_PEER_RSU`), deriving pairwise authenticated keys $K_{rsu}$. During bootstrap (`Auth_Granted`) and each handover (`Forwarding_Granted`), the vehicle receives the CA-verified neighbor list `nextRsus` ($\{G, Y_G\}$). Outside the Secure World (Normal World on the vehicle), the **Constant Turn Rate and Acceleration (CTRA)** predictor ($X = [x, y, v, \psi, a, \omega]^T$ over an `8.0 s` lookahead horizon) selects only the single most likely target RSU $G_{i+2}$ (`minDistance <= 80 m`) and pre-computes $\tau_{i+2}$, $K_{dh_i} = \text{ECDH}(X_V, Y_{G_{i+2}})$, $KT_i$, and $\text{auth}_{i+2}$ locally without a `Handover_Command` round-trip:
 
@@ -189,6 +190,7 @@ At startup, neighboring RSUs exchange CA-signed certificates inside their TrustZ
 |---|---|---|
 | `NR_5G` / `NR_5G_GUI` | Pure host simulation (`HOST_SIM`) | **5G NR via CrowNet (OMNeT++ 6.3.0 + INET 4 + Artery + Simu5G)** — `3.5 GHz` n78 NR carrier, numerology $\mu=1$ (`30 kHz` SCS), `25 RBs`, `ueTxPower = 26 dBm`, `eNodeBTxPower = 30 dBm`; **400 m × 400 m 3×3 Manhattan Grid** (`85 s`, `20 m/s`), 4 `gNodeB`s (`gNB[0..3]`) with full-mesh X2 handover + `UPF` + `Router` + 4 co-located OP-TEE RSUs (`rsu[0]` West `(10, 200)`, `rsu[1]` North `(200, 10)`, `rsu[2]` East `(390, 200)`, `rsu[3]` South `(200, 390)`), purely kinematic CTRA prediction (`predictRadius = 80 m`, `handoverRadius = 160 m`), 3 live 5G NR X2 radio handovers (`gNB[0] → gNB[1] → gNB[2] → gNB[3]`), and 3 Secrecy Forwarding handovers (`rsu[0] → rsu[1] → rsu[2] → rsu[3]`). |
 | `HIL_RPi3_QuadRsu` (+ `HIL_RPi3_QuadRsu_GUI`) | 5G NR Hardware-in-the-Loop (`cRealTimeScheduler`) | Extends `NR_5G` with `*.rsu[*].app[0].enableHil = true` and `*.backhaulBroker.quietTrace = true` (focused evaluation milestones + report + CSV exports), bridging `0x88b5`/`0x88b6` frames over `HIL_IFACE` to the 4 isolated RPi3 (or `virbr0` VM) OP-TEE TA sessions while the 5G NR RAN/Core, vehicle UE, CTRA predictor, ESA, and Cloud run in CrowNet. |
+| `NR_5G_Baseline1` / `HIL_RPi3_QuadRsu_Baseline1` (+ `*_GUI`) | Baseline 1: Full Re-Bootstrap (HOST_SIM or RPi3 HIL) | Sets `handoverMode = "rebootstrap"` and `enableCtra = false`. At each RSU boundary (`handoverRadius = 160 m`), tears down the old RSU session and runs a full Operator → ESA → OP-TEE re-bootstrap (`Activation_Request` → `Activation_Token` → `PTP` → `ECDH` → `Auth_Request` → `Auth_Granted` → `Active_01` → `Active_02` → `Active_03`). Run standalone via `make hil-baseline1 HIL_IFACE=<host-nic>` or sequentially with `full` via `make hil-baselines HIL_IFACE=<host-nic> PI_IP=<pi-ip>`. |
 
 ### Academic V2X Evaluation Metrics & CSV Exports
 

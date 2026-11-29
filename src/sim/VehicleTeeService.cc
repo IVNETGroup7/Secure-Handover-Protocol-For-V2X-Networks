@@ -34,6 +34,7 @@ VehicleTeeService::~VehicleTeeService()
     unsubscribeNrSignals();
     cancelAndDelete(mStartTimer);
     cancelAndDelete(mBootstrapLaunchTimer);
+    cancelAndDelete(mRebootstrapLaunchTimer);
     cancelAndDelete(mBootstrapTimeoutTimer);
     cancelAndDelete(mDataTimer);
 }
@@ -46,6 +47,11 @@ void VehicleTeeService::initialize(int stage)
         mName = getParentModule()->getFullName(); // <node>.app[0]
         mLocalPort = par("localPort").intValue();
         mDestPort = par("destPort").intValue();
+        mHandoverMode = par("handoverMode").stdstringValue();
+        if (mHandoverMode != "secrecy_forwarding" && mHandoverMode != "rebootstrap") {
+            throw omnetpp::cRuntimeError("%s: invalid handoverMode '%s' (expected 'secrecy_forwarding' or 'rebootstrap')",
+                mName.c_str(), mHandoverMode.c_str());
+        }
         mEnableCtra = par("enableCtra").boolValue();
         mPredictionHorizon = par("predictionHorizon").doubleValue();
         mPredictionStep = par("predictionStep").doubleValue();
@@ -67,6 +73,7 @@ void VehicleTeeService::initialize(int stage)
                 par("backhaulModule").stringValue());
         }
         mBroker->otpAlgo();
+        mBroker->setHandoverMode(mHandoverMode);
 
         ensureDefaultCellularRoute();
 
@@ -79,6 +86,7 @@ void VehicleTeeService::initialize(int stage)
 
         mStartTimer = new omnetpp::cMessage("bootstrap");
         mBootstrapLaunchTimer = new omnetpp::cMessage("bootstrapOtLaunch");
+        mRebootstrapLaunchTimer = new omnetpp::cMessage("rebootstrapOtLaunch");
         mBootstrapTimeoutTimer = new omnetpp::cMessage("bootstrapTimeout");
         mDataTimer = new omnetpp::cMessage("Secure_Data");
         scheduleAt(omnetpp::simTime() + par("startDelay"), mStartTimer);
@@ -344,6 +352,31 @@ void VehicleTeeService::launchOtBootstrap()
     }
 }
 
+void VehicleTeeService::launchRebootstrap()
+{
+    if (!mAgent || !mRebootstrapping) {
+        return;
+    }
+    mAgent->bootstrap().restartForRsu(mRebootstrapTarget, [this](const BootstrapResult& result) {
+        mReady = true;
+        mRebootstrapping = false;
+        cancelEvent(mBootstrapTimeoutTimer);
+        ++mHandovers;
+        const double ms = (omnetpp::simTime() - mRequestSentAt).dbl() * 1000.0;
+        emit(mHandoverDelaySignal, ms);
+        if (mBroker) {
+            mBroker->recordHandoverComplete(omnetpp::simTime().dbl(), mHandoverFromRsu, result.rsu, ms, -1.0);
+        }
+        mHandoverFromRsu.clear();
+        mRebootstrapTarget.clear();
+        EV_INFO << mName << ": [Baseline 1 Re-Bootstrap] handed over to " << result.rsu << " in " << ms << " ms\n";
+        getParentModule()->bubble(("re-bootstrap: " + result.rsu).c_str());
+    });
+    if (!mReady && par("bootstrapTimeout").doubleValue() > 0.0 && !mBootstrapTimeoutTimer->isScheduled()) {
+        scheduleAt(omnetpp::simTime() + par("bootstrapTimeout"), mBootstrapTimeoutTimer);
+    }
+}
+
 void VehicleTeeService::sendSecureData()
 {
     const std::string rsu = mAgent->session().currentRsu();
@@ -356,7 +389,7 @@ void VehicleTeeService::sendSecureData()
 
 void VehicleTeeService::checkPrediction()
 {
-    if (!mReady || !mEnableCtra || !mAgent || mAgent->handover().inFlight()) {
+    if (!mReady || isRebootstrapMode() || !mEnableCtra || !mAgent || mAgent->handover().inFlight()) {
         return;
     }
 
@@ -406,6 +439,41 @@ void VehicleTeeService::checkPrediction()
 void VehicleTeeService::checkHandover()
 {
     if (!mAgent) {
+        return;
+    }
+
+    // Baseline 1: Full Re-Bootstrap handover (no Secrecy Forwarding, no CTRA pre-fetch).
+    // Uses the exact same geometric trigger (dTarget <= handoverRadius && dTarget <= dCurr) as Secrecy Forwarding.
+    if (isRebootstrapMode()) {
+        if (!mReady || mRebootstrapping) {
+            return;
+        }
+        const std::string current = mAgent->session().currentRsu();
+        if (current.empty()) {
+            return;
+        }
+        const auto targetOpt = mPredictor.findHandoverCandidate(current, mHandoverRadius);
+        if (!targetOpt) {
+            return;
+        }
+        mRebootstrapping = true;
+        mReady = false;
+        mHandoverFromRsu = current;
+        mRebootstrapTarget = *targetOpt;
+        mRequestSentAt = omnetpp::simTime();
+        const double distM = mPredictor.distanceToRsu(mRebootstrapTarget);
+        if (mBroker) {
+            mBroker->recordHandoverRequest(mRequestSentAt.dbl(), mHandoverFromRsu, mRebootstrapTarget, distM);
+        }
+        EV_INFO << mName << ": [Baseline 1 Re-Bootstrap] entering " << mRebootstrapTarget
+                << " zone (dist=" << distM << " m) -> full Operator+ESA+OP-TEE re-bootstrap\n";
+
+        // Hard handover: tear down old RSU session and run Phase A (IT Activation_Request) -> Phase B/C (OT bootstrap)
+        mAgent->session().clearActiveKeys();
+        const simtime_t now = SimTime::now();
+        const VehicleTraits& traits = mAgent->session().traits();
+        mBroker->requestActivation(mRebootstrapTarget, now, now + kActivationWindow, traits.uuid, traits.firmwareHash);
+        scheduleAt(omnetpp::simTime() + omnetpp::simtime_t(100, omnetpp::SIMTIME_MS), mRebootstrapLaunchTimer);
         return;
     }
 
@@ -476,18 +544,24 @@ void VehicleTeeService::handleMessage(omnetpp::cMessage* msg)
         startBootstrap();
     } else if (msg == mBootstrapLaunchTimer) {
         launchOtBootstrap();
+    } else if (msg == mRebootstrapLaunchTimer) {
+        launchRebootstrap();
     } else if (msg == mBootstrapTimeoutTimer) {
         if (!mReady) {
+            const std::string target = mRebootstrapping ? mRebootstrapTarget : par("firstRsu").stdstringValue();
             throw omnetpp::cRuntimeError(
-                "%s: bootstrap failed (timed out after %.1f s with %s; sent=%d, received=%d)",
-                mName.c_str(), par("bootstrapTimeout").doubleValue(), par("firstRsu").stringValue(),
+                "%s: %s failed (timed out after %.1f s with %s; sent=%d, received=%d)",
+                mName.c_str(), mRebootstrapping ? "re-bootstrap" : "bootstrap",
+                par("bootstrapTimeout").doubleValue(), target.c_str(),
                 mAgent ? mAgent->session().sent() : 0, mAgent ? mAgent->session().received() : 0);
         }
     } else if (msg == mDataTimer) {
         updateKinematics();
         checkPrediction();
         checkHandover();
-        sendSecureData();
+        if (mReady) {
+            sendSecureData();
+        }
         scheduleAt(omnetpp::simTime() + par("dataInterval"), mDataTimer);
     } else if (!msg->isSelfMessage()) {
         mSocket.processMessage(msg);

@@ -194,7 +194,7 @@ PY
 
 NED_PATH="\
 $SCENARIO_DIR:\
-$SCRIPT_DIR/src:\
+$REPO_ROOT/src/sim:\
 $CROWNET_DIR/inet4/src:\
 $CROWNET_DIR/veins/src/veins:\
 $CROWNET_DIR/veins/subprojects/veins_inet/src/veins_inet:\

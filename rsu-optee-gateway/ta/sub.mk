@@ -1,14 +1,14 @@
-global-incdirs-y += .
-global-incdirs-y += ../include
-global-incdirs-y += ../../common
+global-incdirs-y += ../../include/ta
+global-incdirs-y += ../../include/gateway
+global-incdirs-y += ../../include/common
 
 cppflags-y += -std=c++17 -D__OPTEE_TA__
 
-srcs-y += ta_entry.cpp
-srcs-y += gateway_session.cpp
-srcs-y += crypto_tee.cpp
-srcs-y += codec.cpp
-srcs-y += ../../common/SmartData.cpp
-srcs-y += ../../common/Ascon.cpp
-srcs-y += ../../common/Otp.cpp
+srcs-y += ../../src/ta/ta_entry.cpp
+srcs-y += ../../src/ta/gateway_session.cpp
+srcs-y += ../../src/ta/crypto_tee.cpp
+srcs-y += ../../src/ta/codec.cpp
+srcs-y += ../../src/common/SmartData.cpp
+srcs-y += ../../src/common/Ascon.cpp
+srcs-y += ../../src/common/Otp.cpp
 

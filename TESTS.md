@@ -371,10 +371,13 @@ When each `./app rsu` instance exits cleanly (timeout or signal), [`Benchmark::p
    - Fails fast with an explicit error if `HIL_IFACE` / `--iface` is omitted.
 3. **`NR_5G_Baseline1` & `HIL_RPi3_QuadRsu_Baseline1` (+ `*_GUI`) — Standalone Baseline 1 (Full Re-Bootstrap)**:
    - Sets `*.node[*].app[0].handoverMode = "rebootstrap"` and `*.node[*].app[0].enableCtra = false`, keeping the exact same geometric trigger (`handoverRadius = 160 m`, `dTarget <= dCurr`). At each RSU boundary, tears down the current RSU session and runs a full Phase A–C Operator + ESA + OP-TEE re-bootstrap.
-   - Run standalone via `make hil-baseline1 HIL_IFACE=<nic> [OTP=ascon|poly1305]` (`./artery-sim/run-hil-baseline1.sh`) or `make sim-baseline1 [OTP=ascon|poly1305]`.
-4. **Sequential Multi-Baseline Evaluation Suite (`make hil-baselines` / [`run-hil-baselines.sh`](artery-sim/run-hil-baselines.sh))**:
-   - Executes `baseline1` (`HIL_RPi3_QuadRsu_Baseline1`) followed by `full` (`HIL_RPi3_QuadRsu`) sequentially on the physical RPi3 (auto-restarting 4 fresh OP-TEE RSU sessions on `--pi-ip` between runs), exporting full `.sca`/`.vec`/`.vci` + 3 CSVs per run plus a side-by-side `<suite>-comparison.csv` and console summary table.
-   - Run via `make hil-baselines HIL_IFACE=<host-nic> PI_IP=<pi-ip> [OTP=ascon|poly1305] [RUNS=1] [BASELINES=baseline1,full]`.
+   - Run standalone via `make hil-baseline1 HIL_IFACE=<nic> [OTP=ascon|poly1305]` ([`artery-sim/run-hil-baseline1.sh`](artery-sim/run-hil-baseline1.sh)) or `make sim-baseline1 [OTP=ascon|poly1305]`.
+4. **`NR_5G_Baseline2` & `HIL_RPi3_QuadRsu_Baseline2` (+ `*_GUI`) — Standalone Baseline 2 (Reactive Secrecy Forwarding, no CTRA)**:
+   - Sets `*.node[*].app[0].handoverMode = "reactive_secrecy_forwarding"` and `*.node[*].app[0].enableCtra = false`, keeping the exact same geometric trigger (`handoverRadius = 160 m`, `dTarget <= dCurr`). Uses Secrecy Forwarding (no ESA/Operator re-bootstrap, vehicle stays active on the current RSU), but sends `Handover_Predict` → `Forwarding_Notice` reactively upon entering the handover zone so the target RSU's TrustZone P-256 ECDH runs on the handover critical path instead of being pre-fetched.
+   - Run standalone via `make hil-baseline2 HIL_IFACE=<nic> [OTP=ascon|poly1305]` ([`artery-sim/run-hil-baseline2.sh`](artery-sim/run-hil-baseline2.sh)) or `make sim-baseline2 [OTP=ascon|poly1305]`.
+5. **Sequential Multi-Baseline Evaluation Suite (`make hil-baselines` / [`run-hil-baselines.sh`](artery-sim/run-hil-baselines.sh))**:
+   - Executes `baseline1` (`HIL_RPi3_QuadRsu_Baseline1`), `baseline2` (`HIL_RPi3_QuadRsu_Baseline2`), and `full` (`HIL_RPi3_QuadRsu`) sequentially on the physical RPi3 (auto-restarting 4 fresh OP-TEE RSU sessions on `--pi-ip` between runs), exporting full `.sca`/`.vec`/`.vci` + 3 CSVs per run plus a side-by-side `<suite>-comparison.csv` and console summary table.
+   - Run via `make hil-baselines HIL_IFACE=<host-nic> PI_IP=<pi-ip> [OTP=ascon|poly1305] [RUNS=1] [BASELINES=baseline1,baseline2,full]`.
 
 | Flag / Variable / Override | Applies To | Default | Description |
 |---|---|---|---|
@@ -442,14 +445,16 @@ Verified `NR_5G` (`OTP=ascon` and `OTP=poly1305`) summary highlights (`results/N
 - **Bootstrap, CTRA & Handover**: OT bootstrap `39.50 ms`, Operator E2E `187.00 ms`, CTRA accuracy `100.0%` (`3/3`), pre-fetch lead time `2900 ms`, backhaul signaling reduction `66.67%`, Secrecy Forwarding delay `12.00 ms`, Handover Interruption Time (HIT) `100.00 ms` (exact 10 Hz packet period, zero dropped packets across all 3 RSU switches).
 - **5G NR PHY (Simu5G)**: `3` X2 gNodeB handovers, mean DL SINR `42.01 dB` (CQI `14.00`), mean UL SINR `39.71 dB` (CQI `14.26`).
 
-Verified physical RPi3 5G NR Sequential Baseline Suite highlights (`make hil-baselines HIL_IFACE=<host-nic> PI_IP=<pi-ip> OTP=ascon`, `baseline1` vs. `full`):
+Verified physical RPi3 5G NR Sequential Baseline Suite highlights (`make hil-baselines HIL_IFACE=<host-nic> PI_IP=<pi-ip> OTP=ascon`, `baseline1` → `baseline2` → `full`):
 
-| Metric | Baseline 1 (`rebootstrap`) | Full Protocol (`secrecy_forwarding`) |
-|---|---:|---:|
-| **E2E Cloud PDR / TA Refused** | `100.00%` / `0` | `100.00%` / `0` |
-| **Secure_Data Sent / Cloud Stored** | `764` / `764` | `824` / `824` |
-| **Protocol Control Overhead** | `0.572%` (`1812 B`) | `0.336%` (`1143 B`) |
-| **Backhaul Messages / Operator `Active_03`** | `16` / `4` | `7` / `1` |
-| **Handover Delay (mean / max)** | `1919.00 ms` / `1926.00 ms` | `364.67 ms` / `602.00 ms` |
-| **Handover Interruption Time — HIT (mean / max)** | `2175.33 ms` / `2192.00 ms` | `99.33 ms` / `101.00 ms` |
-| **CTRA Accuracy / Backhaul Reduction** | `0.00%` (disabled) / `0.00%` | `100.00%` / `66.67%` |
+| Metric | Baseline 1 (`rebootstrap`) | Baseline 2 (`reactive_secrecy_forwarding`) | Full Protocol (`secrecy_forwarding` + CTRA) |
+|---|---:|---:|---:|
+| **E2E Cloud PDR / TA Refused** | `100.00%` / `0` | `100.00%` / `0` | `100.00%` / `0` |
+| **Secure_Data Sent / Cloud Stored** | `763` / `763` | `824` / `824` | `824` / `824` |
+| **Protocol Control Overhead** | `0.573%` (`1812 B`) | `0.413%` (`1407 B`) | `0.336%` (`1143 B`) |
+| **Backhaul Messages / Operator `Active_03`** | `16` / `4` | `7` / `1` | `7` / `1` |
+| **E2E Latency (mean / p95)** | `11.48 ms` / `12.94 ms` | `9.49 ms` / `11.42 ms` | `9.24 ms` / `12.17 ms` |
+| **RSU TA Turnaround (mean)** | `5.15 ms` | `3.98 ms` | `3.97 ms` |
+| **Handover Delay (mean / max)** | `1964.00 ms` / `2043.00 ms` | `1905.33 ms` / `2164.00 ms` | `227.00 ms` / `236.00 ms` |
+| **Handover Interruption Time — HIT (mean / max)** | `2300.33 ms` / `2434.00 ms` | `100.00 ms` / `100.00 ms` | `115.33 ms` / `146.00 ms` |
+| **CTRA Accuracy / Backhaul Reduction** | `0.00%` (disabled) / `0.00%` | `0.00%` (disabled) / `0.00%` | `100.00%` / `66.67%` |

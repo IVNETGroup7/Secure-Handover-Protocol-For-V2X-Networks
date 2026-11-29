@@ -35,6 +35,7 @@ VehicleTeeService::~VehicleTeeService()
     cancelAndDelete(mStartTimer);
     cancelAndDelete(mBootstrapLaunchTimer);
     cancelAndDelete(mRebootstrapLaunchTimer);
+    cancelAndDelete(mReactiveForwardTimer);
     cancelAndDelete(mBootstrapTimeoutTimer);
     cancelAndDelete(mDataTimer);
 }
@@ -48,8 +49,10 @@ void VehicleTeeService::initialize(int stage)
         mLocalPort = par("localPort").intValue();
         mDestPort = par("destPort").intValue();
         mHandoverMode = par("handoverMode").stdstringValue();
-        if (mHandoverMode != "secrecy_forwarding" && mHandoverMode != "rebootstrap") {
-            throw omnetpp::cRuntimeError("%s: invalid handoverMode '%s' (expected 'secrecy_forwarding' or 'rebootstrap')",
+        if (mHandoverMode != "secrecy_forwarding" && mHandoverMode != "rebootstrap"
+            && mHandoverMode != "reactive_secrecy_forwarding") {
+            throw omnetpp::cRuntimeError(
+                "%s: invalid handoverMode '%s' (expected 'secrecy_forwarding', 'rebootstrap', or 'reactive_secrecy_forwarding')",
                 mName.c_str(), mHandoverMode.c_str());
         }
         mEnableCtra = par("enableCtra").boolValue();
@@ -87,6 +90,7 @@ void VehicleTeeService::initialize(int stage)
         mStartTimer = new omnetpp::cMessage("bootstrap");
         mBootstrapLaunchTimer = new omnetpp::cMessage("bootstrapOtLaunch");
         mRebootstrapLaunchTimer = new omnetpp::cMessage("rebootstrapOtLaunch");
+        mReactiveForwardTimer = new omnetpp::cMessage("reactiveForwardReq");
         mBootstrapTimeoutTimer = new omnetpp::cMessage("bootstrapTimeout");
         mDataTimer = new omnetpp::cMessage("Secure_Data");
         scheduleAt(omnetpp::simTime() + par("startDelay"), mStartTimer);
@@ -288,6 +292,9 @@ void VehicleTeeService::startBootstrap()
     mAgent->setTransport([this](const ProtocolMsg& msg) { sendRadio(msg); });
 
     mAgent->handover().setPrefetchCallback([this](const std::string& targetRsu) {
+        if (isReactiveMode()) {
+            return; // Baseline 2 has no proactive CTRA pre-fetch
+        }
         mPrefetchReadyAt = omnetpp::simTime();
         ++mPrefetchesCompleted;
         const double rttMs = (mPrefetchReadyAt - mPredictSentAt).dbl() * 1000.0;
@@ -302,11 +309,13 @@ void VehicleTeeService::startBootstrap()
         ++mHandovers;
         mPredictedRsu.clear();
         mPrefetchReadyAt = omnetpp::SimTime::ZERO;
+        mReactiveInFlight = false;
+        cancelEvent(mReactiveForwardTimer);
         const double ms = (omnetpp::simTime() - mRequestSentAt).dbl() * 1000.0;
         emit(mHandoverDelaySignal, ms);
         if (mBroker) {
             mBroker->recordHandoverComplete(omnetpp::simTime().dbl(), mHandoverFromRsu, result.rsu, ms,
-                mLastPrefetchLeadMs);
+                isReactiveMode() ? 0.0 : mLastPrefetchLeadMs);
         }
         mHandoverFromRsu.clear();
         mLastPrefetchLeadMs = -1.0;
@@ -377,6 +386,28 @@ void VehicleTeeService::launchRebootstrap()
     }
 }
 
+void VehicleTeeService::sendReactiveForwardingRequest()
+{
+    if (!mAgent || !mReactiveInFlight) {
+        return;
+    }
+    if (!mAgent->handover().pending() && !mAgent->handover().inFlight()) {
+        mReactiveInFlight = false;
+        return;
+    }
+    // Re-send Handover_Predict only if 5.0 s have elapsed without Forwarding_Granted (never interrupt RPi3 ECDH)
+    if ((omnetpp::simTime() - mRequestSentAt).dbl() >= 5.0
+        && (omnetpp::simTime() - mPredictSentAt).dbl() >= 5.0) {
+        mPredictSentAt = omnetpp::simTime();
+        mAgent->handover().resendPrediction();
+    }
+    mAgent->handover().requestForwarding();
+    // 1400 ms retry cadence: strictly exceeds the target RSU's reactive ECDH (~900 ms on RPi3)
+    // plus saveState() (~220 ms) + RTT, ensuring a retry never overwrites mPending->slot while
+    // an earlier accepted Forwarding_Request's Forwarding_Granted is still in flight.
+    scheduleAt(omnetpp::simTime() + omnetpp::simtime_t(1400, omnetpp::SIMTIME_MS), mReactiveForwardTimer);
+}
+
 void VehicleTeeService::sendSecureData()
 {
     const std::string rsu = mAgent->session().currentRsu();
@@ -389,7 +420,7 @@ void VehicleTeeService::sendSecureData()
 
 void VehicleTeeService::checkPrediction()
 {
-    if (!mReady || isRebootstrapMode() || !mEnableCtra || !mAgent || mAgent->handover().inFlight()) {
+    if (!mReady || isRebootstrapMode() || isReactiveMode() || !mEnableCtra || !mAgent || mAgent->handover().inFlight()) {
         return;
     }
 
@@ -477,6 +508,39 @@ void VehicleTeeService::checkHandover()
         return;
     }
 
+    // Baseline 2: Reactive Secrecy Forwarding (NO CTRA pre-fetch).
+    // Uses the exact same geometric trigger (dTarget <= handoverRadius && dTarget <= dCurr).
+    // Sends Handover_Predict -> Forwarding_Notice only upon entering the handover zone, then
+    // sends Forwarding_Request once the notice reaches the target RSU (incurring target TA ECDH latency).
+    if (isReactiveMode()) {
+        if (!mReady || mReactiveInFlight) {
+            return;
+        }
+        const std::string current = mAgent->session().currentRsu();
+        if (current.empty()) {
+            return;
+        }
+        const auto targetOpt = mPredictor.findHandoverCandidate(current, mHandoverRadius);
+        if (!targetOpt) {
+            return;
+        }
+        mReactiveInFlight = true;
+        mHandoverFromRsu = current;
+        mRequestSentAt = omnetpp::simTime();
+        mPredictSentAt = mRequestSentAt;
+        const std::string target = *targetOpt;
+        const double distM = mPredictor.distanceToRsu(target);
+        if (mBroker) {
+            mBroker->recordHandoverRequest(mRequestSentAt.dbl(), mHandoverFromRsu, target, distM);
+        }
+        EV_INFO << mName << ": [Baseline 2 Reactive Secrecy Fwd] entering " << target
+                << " zone (dist=" << distM << " m) -> reactive Handover_Predict + Forwarding_Request\n";
+        mAgent->handover().requestPrediction(target);
+        // Allow 40 ms for Handover_Predict -> RSU_i TA -> Forwarding_Notice backhaul delivery to target RSU
+        scheduleAt(omnetpp::simTime() + omnetpp::simtime_t(40, omnetpp::SIMTIME_MS), mReactiveForwardTimer);
+        return;
+    }
+
     // Retry Forwarding_Request (and re-send encrypted Handover_Predict in case of 5G NR handover loss)
     if (mAgent->handover().inFlight() && (omnetpp::simTime() - mRequestSentAt).dbl() >= 2.5) {
         mRequestSentAt = omnetpp::simTime();
@@ -546,6 +610,8 @@ void VehicleTeeService::handleMessage(omnetpp::cMessage* msg)
         launchOtBootstrap();
     } else if (msg == mRebootstrapLaunchTimer) {
         launchRebootstrap();
+    } else if (msg == mReactiveForwardTimer) {
+        sendReactiveForwardingRequest();
     } else if (msg == mBootstrapTimeoutTimer) {
         if (!mReady) {
             const std::string target = mRebootstrapping ? mRebootstrapTarget : par("firstRsu").stdstringValue();

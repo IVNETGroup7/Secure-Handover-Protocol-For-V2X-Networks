@@ -377,6 +377,9 @@ void BackhaulBroker::recordHandoverComplete(double tSec, const std::string& from
         if (mHandoverMode == "rebootstrap") {
             std::printf("[EVAL t=%.3fs] Re-Bootstrap Handover #%d: %s -> %s (delay=%.2f ms, mode=BASELINE1_REBOOTSTRAP)\n",
                 tSec, rec.id, fromRsu.c_str(), targetRsu.c_str(), e2eDelayMs);
+        } else if (mHandoverMode == "reactive_secrecy_forwarding") {
+            std::printf("[EVAL t=%.3fs] Reactive Handover #%d: %s -> %s (delay=%.2f ms, mode=BASELINE2_REACTIVE)\n",
+                tSec, rec.id, fromRsu.c_str(), targetRsu.c_str(), e2eDelayMs);
         } else {
             std::printf("[EVAL t=%.3fs] Handover #%d: %s -> %s (delay=%.2f ms, prefetch_lead=%.0f ms, CTRA=%s)\n",
                 tSec, rec.id, fromRsu.c_str(), targetRsu.c_str(), e2eDelayMs, leadTimeMs,
@@ -781,6 +784,10 @@ void BackhaulBroker::exportMetricsAndReport()
     if (mHandoverMode == "rebootstrap") {
         std::printf("    CTRA Prediction                  : disabled (Baseline 1: full IT+OT re-bootstrap)\n");
         std::printf("    Re-Bootstrap Handovers           : %ld / %ld (%.1f%%) | delay mean=%.2f ms (min=%.2f, max=%.2f)\n",
+            mHandoversCompleted, mHandoversAttempted, hoSuccessPct, hoSt.mean, hoSt.min, hoSt.max);
+    } else if (mHandoverMode == "reactive_secrecy_forwarding") {
+        std::printf("    CTRA Prediction                  : disabled (Baseline 2: reactive Secrecy Forwarding, no pre-fetch)\n");
+        std::printf("    Reactive Secrecy Fwd Handovers   : %ld / %ld (%.1f%%) | delay mean=%.2f ms (min=%.2f, max=%.2f)\n",
             mHandoversCompleted, mHandoversAttempted, hoSuccessPct, hoSt.mean, hoSt.min, hoSt.max);
     } else {
         std::printf("    CTRA Prediction Accuracy         : %.1f%%  (%ld / %ld) | pre-fetch lead=%.0f ms | backhaul reduction=%.1f%%\n",

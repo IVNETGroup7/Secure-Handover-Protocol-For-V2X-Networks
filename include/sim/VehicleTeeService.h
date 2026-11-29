@@ -55,7 +55,9 @@ class VehicleTeeService : public omnetpp::cSimpleModule, public inet::UdpSocket:
         void startBootstrap();
         void launchOtBootstrap();
         void launchRebootstrap();
+        void sendReactiveForwardingRequest();
         bool isRebootstrapMode() const { return mHandoverMode == "rebootstrap"; }
+        bool isReactiveMode() const { return mHandoverMode == "reactive_secrecy_forwarding"; }
         void sendSecureData();
         void checkPrediction();     // CTRA trajectory prediction -> single-RSU Handover_Predict pre-fetch
         void checkHandover();       // executes pre-fetched Forwarding_Request once inside target RSU zone
@@ -74,6 +76,7 @@ class VehicleTeeService : public omnetpp::cSimpleModule, public inet::UdpSocket:
         omnetpp::cMessage* mStartTimer = nullptr;
         omnetpp::cMessage* mBootstrapLaunchTimer = nullptr;
         omnetpp::cMessage* mRebootstrapLaunchTimer = nullptr;
+        omnetpp::cMessage* mReactiveForwardTimer = nullptr;
         omnetpp::cMessage* mBootstrapTimeoutTimer = nullptr;
         omnetpp::cMessage* mDataTimer = nullptr;
         std::string mHandoverMode = "secrecy_forwarding";
@@ -84,6 +87,7 @@ class VehicleTeeService : public omnetpp::cSimpleModule, public inet::UdpSocket:
         double mHandoverRadius = 160.0;
         bool mReady = false;
         bool mRebootstrapping = false;
+        bool mReactiveInFlight = false;
         std::string mRebootstrapTarget;
         std::string mPredictedRsu;
         std::string mHandoverFromRsu;

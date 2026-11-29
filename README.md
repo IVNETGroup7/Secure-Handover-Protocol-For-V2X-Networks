@@ -60,9 +60,11 @@ make vm-hil [OTP=ascon|poly1305] # launch 4-RSU daemon inside VM (pair with: mak
 | `make rpi3` | `PI_IP=<ip>` *(optional)* | Cross-compiles the `.ta` and `./app` for Raspberry Pi 3 (`-mcpu=cortex-a53`) and deploys via SSH when `PI_IP` is set |
 | `make sim` | `OTP=ascon\|poly1305` *(default `ascon`)*, `GUI=1`, `QUIET=1`, `CSV_PREFIX=<path>` | Rebuilds `libtee_v2x.so`, runs CrowNet 5G NR `NR_5G` (or `NR_5G_GUI`), prints the V2X Evaluation Report, and exports 3 CSV files |
 | `make sim-baseline1` | `OTP=ascon\|poly1305` *(default `ascon`)*, `GUI=1`, `CSV_PREFIX=<path>` | Runs **Baseline 1** (`NR_5G_Baseline1`: full Operator+ESA+OP-TEE re-bootstrap at every RSU boundary, no Secrecy Forwarding, no CTRA) |
+| `make sim-baseline2` | `OTP=ascon\|poly1305` *(default `ascon`)*, `GUI=1`, `CSV_PREFIX=<path>` | Runs **Baseline 2** (`NR_5G_Baseline2`: reactive Secrecy Forwarding without CTRA pre-fetch; ECDH runs on the handover critical path) |
 | `make hil-quad` | `HIL_IFACE=<nic>` *(required)*, `OTP=ascon\|poly1305`, `GUI=1`, `VERBOSE=1`, `CSV_PREFIX=<path>` | Rebuilds `libtee_v2x.so`, runs standalone 5G NR `HIL_RPi3_QuadRsu` (focused output by default; pass `VERBOSE=1` for full crypto trace), and exports 3 CSV files |
 | `make hil-baseline1` | `HIL_IFACE=<nic>` *(required)*, `OTP=ascon\|poly1305`, `GUI=1`, `VERBOSE=1`, `CSV_PREFIX=<path>` | Runs standalone **Baseline 1** 5G NR RPi3 HIL (`HIL_RPi3_QuadRsu_Baseline1`: full re-bootstrap on all 4 physical RPi3 OP-TEE RSUs) |
-| `make hil-baselines` | `HIL_IFACE=<nic>` *(required)*, `PI_IP=<ip>` *(required)*, `OTP=ascon\|poly1305`, `RUNS=1`, `BASELINES=baseline1,full` | Runs the sequential multi-baseline RPi3 5G NR HIL suite (`baseline1` → `full`), auto-restarting the 4 Pi RSUs per run and writing per-run outputs + `<suite>-comparison.csv` |
+| `make hil-baseline2` | `HIL_IFACE=<nic>` *(required)*, `OTP=ascon\|poly1305`, `GUI=1`, `VERBOSE=1`, `CSV_PREFIX=<path>` | Runs standalone **Baseline 2** 5G NR RPi3 HIL (`HIL_RPi3_QuadRsu_Baseline2`: reactive Secrecy Forwarding without CTRA on all 4 physical RPi3 OP-TEE RSUs) |
+| `make hil-baselines` | `HIL_IFACE=<nic>` *(required)*, `PI_IP=<ip>` *(required)*, `OTP=ascon\|poly1305`, `RUNS=1`, `BASELINES=baseline1,baseline2,full` | Runs the sequential multi-baseline RPi3 5G NR HIL suite (`baseline1` → `baseline2` → `full`), auto-restarting the 4 Pi RSUs per run and writing per-run outputs + `<suite>-comparison.csv` |
 | `make clean` | — | Removes build outputs, `*.sealed*` state files, and simulation result artifacts |
 
 ---

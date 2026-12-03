@@ -14,12 +14,12 @@ import simu5g.nodes.gNodeB;
 import simu5g.world.radio.LteChannelControl;
 import traci.TraCiManager;
 
-// 400 m x 400 m Manhattan Grid (highway.net.xml) coupled via CrowNet (OMNeT++ 6.3 + INET 4 + Artery + Simu5G):
+// 400 m x 400 m Manhattan Grid (grid.net.xml) coupled via CrowNet (OMNeT++ 6.3 + INET 4 + Artery + Simu5G):
 //   - 4 5G NR gNodeBs (gNB[0..3]) with full-mesh X2/Xn links on the 4 edges of the Manhattan Grid
 //   - 5G Core UPF + Edge Router + 4 co-located OP-TEE RSU Gateways (rsu[0..3], each with its own TrustZone TA session)
 //   - Dynamically spawned SUMO vehicles (ApplicationLayerVehicle: Simu5G NrNicUe + Artery VehicleMiddleware)
 //   - BackhaulBroker hosting Root CA, Human Operator, ESA, Cloud sink, and RSU <-> ESA / RSU <-> RSU HTTPS sessions
-network HighwayHandover
+network GridHandover
 {
     parameters:
         @display("bgb=450,450;bgu=m");

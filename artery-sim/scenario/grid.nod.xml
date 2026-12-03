@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- 400 m x 400 m (3x3 intersection) Manhattan Grid: netconvert -c highway.netccfg -->
+<!-- 400 m x 400 m (3x3 intersection) Manhattan Grid: netconvert -c grid.netccfg -->
 <nodes>
     <!-- South row (SUMO y = 0, OMNeT++ y = 400) -->
     <node id="n00" x="0.00"   y="0.00"   type="priority"/>

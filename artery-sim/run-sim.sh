@@ -146,7 +146,7 @@ fi
 TRACI_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
 
 SUMO_BIN="sumo"
-SUMO_ARGS=(-c "$SCENARIO_DIR/highway.sumocfg" --remote-port "$TRACI_PORT" --no-step-log)
+SUMO_ARGS=(-c "$SCENARIO_DIR/grid.sumocfg" --remote-port "$TRACI_PORT" --no-step-log)
 if [ "$USE_GUI" -eq 1 ] || [[ "$CONFIG" == *_GUI ]]; then
     SUMO_BIN="sumo-gui"
     SUMO_ARGS+=(--start --quit-on-end)

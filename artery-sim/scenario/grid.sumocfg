@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <configuration>
     <input>
-        <net-file value="highway.net.xml"/>
-        <route-files value="highway.rou.xml"/>
-        <gui-settings-file value="highway.view.xml"/>
+        <net-file value="grid.net.xml"/>
+        <route-files value="grid.rou.xml"/>
+        <gui-settings-file value="grid.view.xml"/>
     </input>
     <time>
         <begin value="0"/>

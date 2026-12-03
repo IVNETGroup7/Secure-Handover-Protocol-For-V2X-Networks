@@ -4,12 +4,12 @@
 <netconvertConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/netconvertConfiguration.xsd">
 
     <input>
-        <node-files value="artery-sim/scenario/highway.nod.xml"/>
-        <edge-files value="artery-sim/scenario/highway.edg.xml"/>
+        <node-files value="artery-sim/scenario/grid.nod.xml"/>
+        <edge-files value="artery-sim/scenario/grid.edg.xml"/>
     </input>
 
     <output>
-        <output-file value="artery-sim/scenario/highway.net.xml"/>
+        <output-file value="artery-sim/scenario/grid.net.xml"/>
     </output>
 
     <processing>

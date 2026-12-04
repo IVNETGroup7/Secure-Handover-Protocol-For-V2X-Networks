@@ -36,6 +36,11 @@ For a concise overview and quick-start commands, see [README.md](README.md).
    - [7.4 Observed `NR_5G` Trace & Scalar Results](#74-observed-nr_5g-trace--scalar-results)
    - [7.5 Observed Physical RPi3 5G NR `HIL_RPi3_QuadRsu` & Standalone Baseline Results](#75-observed-physical-rpi3-5g-nr-hil_rpi3_quadrsu--standalone-baseline-results)
    - [7.6 Academic V2X Evaluation Metrics & CSV Exports](#76-academic-v2x-evaluation-metrics--csv-exports)
+8. [Suite 5: Formal Symbolic Security Verification (`make proverif` / ProVerif 2.05)](#8-suite-5-formal-symbolic-security-verification-make-proverif--proverif-205)
+   - [8.1 Adversary Model, Trust Boundaries & Equational Theory](#81-adversary-model-trust-boundaries--equational-theory)
+   - [8.2 Model-by-Model Verification Breakdown (`01`–`05`)](#82-model-by-model-verification-breakdown-0105)
+   - [8.3 Formal Audit Findings Surfaced by ProVerif](#83-formal-audit-findings-surfaced-by-proverif)
+   - [8.4 Running the Suite & Verified Terminal Output](#84-running-the-suite--verified-terminal-output)
 
 ---
 
@@ -52,6 +57,7 @@ For a concise overview and quick-start commands, see [README.md](README.md).
 | **Sequential Multi-Baseline 5G NR HIL Suite** | `make hil-baselines HIL_IFACE=<nic> PI_IP=<ip> [OTP=...] [RUNS=1] [BASELINES=baseline1,baseline2,baseline3,full]` | [`artery-sim/run-hil-baselines.sh`](artery-sim/run-hil-baselines.sh), [`omnetpp.ini`](artery-sim/scenario/omnetpp.ini) | Same CrowNet 5G NR + RPi3 OP-TEE stack + SSH RPi3 orchestration + Python comparison aggregator | Passwordless SSH to `root@<ip>` + Ethernet `<nic>` | Fresh 4-RSU OP-TEE TrustZone sessions auto-restarted per baseline/run | Sequentially executes `baseline1` → `baseline2` → `baseline3` → `full`, saving full `.sca`/`.vec`/`.vci` + 3 CSVs per run plus a side-by-side `<suite>-comparison.csv` and console comparison table. |
 | **VM Self-Test (`optee-arm64-vm`)** | `./setup-vm.sh [--recreate]` + `make vm [OTP=ascon\|poly1305]` | [`setup-vm.sh`](setup-vm.sh), [`rsu-optee-gateway/vm-make.sh`](rsu-optee-gateway/vm-make.sh) | libvirt/KVM Ubuntu 24.04 VM, `optee_os` `vexpress-qemu_armv8a` DevKit, `optee_client` | KVM/libvirt on host PC, `rsync`, `ssh`, internet during provisioning | Same `./app` build/self-test flow inside `optee-arm64-vm` | Reproducible VM sandbox with ARM64 cross-compilers, OP-TEE DevKit, and `libteec` in `/opt/optee`. |
 | **VM Bridged 4-RSU HIL** | `make vm-hil [OTP=ascon\|poly1305]` + `make hil-quad HIL_IFACE=virbr0 [OTP=...] [GUI=1]` | [`Makefile`](Makefile), [`rsu-optee-gateway/vm-make.sh`](rsu-optee-gateway/vm-make.sh), [`rsu-optee-gateway/Makefile`](rsu-optee-gateway/Makefile), [`rsu_node.cpp`](src/gateway/rsu_node.cpp) | libvirt `virbr0` bridge, 4 `./app rsu` daemons inside VM, Artery `HIL_RPi3_QuadRsu` on host | Provisioned `optee-arm64-vm`, `cap_net_raw=ep` on `opp_run_release`, `virbr0` active | 4 concurrent `rsu[0]`..`rsu[3]` daemon processes inside VM | Mirrors the 4-RSU Manhattan Grid RPi3 HIL setup over the KVM bridge (`virbr0`) without physical RPi3 hardware. |
+| **Formal Symbolic Verification (ProVerif)** | `make proverif` (or `make verify-security` / `./security/proverif/run-proverif.sh`) | [`security/proverif/`](security/proverif) (`01`–`05` `.pv` models + [`run-proverif.sh`](security/proverif/run-proverif.sh)) | ProVerif 2.05 (typed applied $\pi$-calculus, Horn-clause resolution, DH equational theory, `phase 0`/`1` compromise) | `proverif` in `PATH` or `nix-shell -p proverif` (~70 s for all 5 models) | RSU Normal World (REE) modeled as **public Dolev-Yao channel**; only OP-TEE TA holds keys & decrypts | Formally proves **33 security properties** (+ 10 non-vacuity reachability checks): secrecy of 16 keys/identities/payloads, injective & correspondence mutual authentication across Bootstrap, OT→IT Marshaling, and Secrecy Forwarding, post-handover & pre-handover isolation under total RSU compromise, and Perfect Forward Secrecy (PFS). |
 
 ---
 
@@ -457,3 +463,98 @@ Verified physical RPi3 5G NR Sequential Baseline Suite highlights (`make hil-bas
 | **Handover Delay (mean / max)** | `1923.33 ms` / `1940.00 ms` | `1650.67 ms` / `1656.00 ms` | `239.67 ms` / `280.00 ms` | `309.67 ms` / `460.00 ms` |
 | **Handover Interruption Time — HIT (mean / max)** | `2179.67 ms` / `2203.00 ms` | `101.00 ms` / `103.00 ms` | `100.00 ms` / `100.00 ms` | `100.00 ms` / `100.00 ms` |
 | **CTRA Accuracy / Backhaul Reduction** | `0.00%` (disabled) / `0.00%` | `0.00%` (disabled) / `0.00%` | `0.00%` (disabled, `6` wasted ECDHs) / `0.00%` | `100.00%` / `66.67%` |
+
+---
+
+## 8. Suite 5: Formal Symbolic Security Verification (`make proverif` / ProVerif 2.05)
+
+While Suite 1 (`selftest.cpp`) tests specific attack vectors dynamically against the C++ implementation, **Suite 5** provides a **machine-checked formal symbolic proof** in **ProVerif 2.05** (typed applied $\pi$-calculus with unbounded concurrent sessions `!`) under a full **Dolev-Yao adversary** spanning the entire composed protocol: **Root CA PKI + Secure IIoT Bootstrap (Phase A–C) + OT→IT Secure Marshaling + CTRA-Triggered V2X Secrecy Forwarding (`RSU_1 → RSU_2`) + Post-Handover Marshaling**.
+
+### 8.1 Adversary Model, Trust Boundaries & Equational Theory
+
+Every model in [`security/proverif/`](security/proverif) faithfully mirrors the C++ cryptographic implementation ([`Traits.cpp`](src/common/Traits.cpp), [`Handover.cpp`](src/common/Handover.cpp), [`Otp.cpp`](src/common/Otp.cpp), [`gateway_session.cpp`](src/ta/gateway_session.cpp)):
+
+- **Adversary Channels (Untrusted Wireless + Untrusted RSU Normal World / REE)**:
+  - `c_radio` (`free`, **public**): Models the 5G NR OT radio channel *and* the untrusted RSU Normal World `0x88b5` relay. The adversary can eavesdrop, intercept, drop, reorder, replay, and forge arbitrary radio frames.
+  - `c_backhaul` (`free`, **public**): Models the IT backhaul *and* the untrusted RSU Normal World `0x88b6` relay. Every `Activation_Token`, `Active_02`, `Forwarding_Notice`, and Cloud `POST` travels across this public channel in encrypted form — formally proving that compromising the RSU OS (REE) reveals zero plaintext secrets.
+  - `c_op_esa` (`[private]`): Models the administrative IT channel between the Human Operator and ESA (`Activation_Request` in Step 1 and `Active_03` in Step 12), matching Section 1 of [`secure_iiot_bootstrap_protocol_specification.md`](secure_iiot_bootstrap_protocol_specification.md).
+- **Cryptographic Primitives & Equational Theory**:
+  - **NIST P-256 ECDH**: Modeled with the standard commutative Diffie-Hellman equation `dh(a, dh_pub(b)) = dh(b, dh_pub(a))` for all five key agreements ($K_{esa}$, $K_{rsu}$, $K_{dg_1}$, $K_{dh}$, and ephemeral Cloud $K_{eg}$).
+  - **Root CA X.509 Signatures**: `sign_cert(sk_ca, id, y)` / `verify_cert(pk_ca(sk_ca), cert)` with all certificates (`cert_esa`, `cert_gw1..3`, `cert_cloud`) and `ca_pub` published to the adversary.
+  - **Authenticated Encryption (AES-256-GCM / AES-128-GCM)**: `aead_enc(k, m)` / `aead_dec(k, ct)` carrying explicit inner message-type tags (`MSG_ACT_TOKEN`, `MSG_AUTH_GRANTED`, `MSG_ACTIVE_01`, `MSG_ACTIVE_02`, `MSG_SECURE_DATA`, `MSG_CLOUD_POST`, `MSG_HO_PREDICT`, `MSG_FWD_NOTICE`, `MSG_FWD_GRANTED`), matching the binary codecs in `src/common/`.
+  - **Theorem 2 Domain-Separated OTP / MAC**: `mac(k, purpose, nonce, msg)` with 9 distinct purpose tags (`TAG_AUTH_REQ`, `TAG_AUTH_GRANTED`, `TAG_ACTIVE_01`, `TAG_SECURE_DATA`, `TAG_HANDOVER_PREDICT`, `TAG_TAU`, `TAG_KT`, `TAG_FWD_REQ`, `TAG_FWD_GRANTED`) matching [`src/common/Otp.cpp`](src/common/Otp.cpp) (both Ascon-AEAD128 and Poly1305-AES).
+  - **Non-Vacuity Verification**: Every model explicitly includes reachability sanity queries (`query event(<Milestone>)` expected **`FALSE`**) proving that every protocol branch executes cleanly to completion and that `TRUE` security proofs are never vacuously satisfied by unreachable code.
+
+### 8.2 Model-by-Model Verification Breakdown (`01`–`05`)
+
+| # | Model File | Threat Scenario | Properties Verified | Result |
+|---|---|---|---|---|
+| **01** | [`01_full_protocol.pv`](security/proverif/01_full_protocol.pv) | **Full Composed Protocol** under unbounded concurrent sessions (`!`) with Dolev-Yao control of both `c_radio` and `c_backhaul` (untrusted RSU REE) | **16 Confidentiality / Secrecy targets**: `UUID_d`, `SHA256(fw_d)`, `Id_d`, `K_dg1`, `K_G1`, `K_de`, `K_esa1`, `K_rsu12`, volatile `t_i`, `tau_12`, `K_dh`, `KT`, `KT^32`, `K_G2`, pre-handover `SmartData` (`sec_data_1`), post-handover `SmartData` (`sec_data_2`).<br>**9 Mutual Authentication & E2E Integrity properties**: injective Bootstrap `Rsu1AuthVehicle ==> VehStartAuth` and `VehAcceptsRsu1 ==> Rsu1GrantsAuth`; correspondence `EsaConfirmsVehicle ==> VehDerivesKde` (Theorem 2), `OpReceivesActive03 ==> EsaConfirmsVehicle`, `CloudAcceptsData1 ==> VehSendsData1`, `Rsu2AcceptsNotice ==> Rsu1SendsNotice`, `Rsu2GrantsHandover ==> VehRequestsHandover`, `VehCompletesHandover ==> Rsu2GrantsHandover`, and `CloudAcceptsData2 ==> VehSendsData2`.<br>**4 Reachability sanity checks**: `OpReceivesActive03`, `CloudAcceptsData1`, `VehCompletesHandover`, `CloudAcceptsData2`. | **15 PROVEN (`TRUE`)**, 4 reachable (`FALSE`) |
+| **02** | [`02_compromised_source_rsu.pv`](security/proverif/02_compromised_source_rsu.pv) | **Total Source RSU ($G_{i+1}$) Compromise** (`phase 1`): leaks **every** secret held by `RSU_1` (`X_gw1`, `K_esa1`, `K_rsu12`, `K_G1`, `K_dg1`, `t_i`, `tau_12`, `Auth_d`) after handover | **Post-Handover Secrecy (Conjecture 5)** & **ESA Isolation**: proves that even with complete knowledge of `RSU_1`'s state and `tau_12`, the attacker **cannot** recover `K_dh`, `KT`, `KT^32`, `K_G2`, post-handover telemetry `sec_data_2`, `UUID_d`, `SHA256(fw_d)`, `Id_d`, or `K_de`. | **4 PROVEN (`TRUE`)**, 1 reachable (`FALSE`) |
+| **03** | [`03_compromised_target_rsu.pv`](security/proverif/03_compromised_target_rsu.pv) | **Total Target RSU ($G_{i+2}$) Compromise** (`phase 1`): leaks **every** secret held by `RSU_2` (`X_gw2`, `K_rsu12`, `K_G2`, `K_dh`, `KT`, `KT^32`, `tau_12`, `Auth_d`) after handover | **Pre-Handover Backward Secrecy** & **ESA Isolation**: proves that a compromised target RSU **cannot** recover `K_dg1`, `K_G1`, `K_esa1`, volatile `t_i`, pre-handover telemetry `sec_data_1`, `UUID_d`, `SHA256(fw_d)`, `Id_d`, or `K_de`. | **5 PROVEN (`TRUE`)**, 2 reachable (`FALSE`) |
+| **04** | [`04_pfs_longterm_compromise.pv`](security/proverif/04_pfs_longterm_compromise.pv) | **Long-Term Identity Key Compromise (`phase 1`)**: leaks Root CA `sk_ca`, `RSU_1` `X_gw1`, and ESA `X_e` (retroactively exposing `K_esa1` and `K_rsu12` and decrypting all recorded backhaul ciphertexts) | **Perfect Forward Secrecy (PFS)**: proves that ephemeral bootstrap key `K_dg1` (via destroyed ephemeral `X_g`), `K_G1`, `K_de`, `UUID_d`, `SHA256(fw_d)`, `Id_d`, `t_i`, `sec_data_1`, `K_dh`, `KT`, `KT^32`, `K_G2`, and `sec_data_2` all remain strictly secret. *(Scope note: `K_dh = ECDH(X_V, X_gw2)` and `K_eg = SHA256(ECDH(X_s, X_cloud))` bind to `X_gw2` and `X_cloud`, so PFS against `X_gw2`/`X_cloud` compromise would require per-handover ephemeral target/Cloud ECDH keygen — traded off intentionally to eliminate ~900 ms per-handover keygen on RPi3.)* | **6 PROVEN (`TRUE`)**, 2 reachable (`FALSE`) |
+| **05** | [`05_secrecy_forwarding_injective.pv`](security/proverif/05_secrecy_forwarding_injective.pv) | **Secrecy Forwarding Injective Mutual Auth** under unbounded independent bootstrapped vehicle sessions (`!`) | Proves **1-to-1 injective agreement** for `Rsu1SendsNotice ==> VehSendsPredict` (authenticated CTRA `Handover_Predict`) and `VehCompletesHandover ==> Rsu2GrantsHandover` (Vehicle authenticates target RSU $G_{i+2}$ via $auth'_{i+2}$ + fresh $OTP'$), plus vehicle authenticity `Rsu2GrantsHandover ==> VehRequestsHandover`. | **3 PROVEN (`TRUE`)**, 1 reachable (`FALSE`) |
+
+### 8.3 Formal Audit Findings Surfaced by ProVerif
+
+Running ProVerif against the exact implementation surfaced two concrete protocol-engineering insights worth noting in formal security evaluations:
+
+1. **Mandatory Mutual-TLS Binding for Cloud Ephemeral `X-Session-Key` ($Y_s$)**:
+   - When `MSG_CLOUD_POST = (id_rsu, Y_s, E_{K_{eg}}(\text{SmartData}))` was first modeled directly over the untrusted public backhaul (`c_backhaul`) without the outer mutually-authenticated HTTPS channel, ProVerif immediately found a counterexample to `CloudAcceptsData ==> VehSendsData`: an active backhaul attacker could choose a fresh ephemeral $X_{\text{att}}$, compute $K_{\text{att}} = \text{SHA256}(\text{ECDH}(X_{\text{att}}, Y_{\text{cloud}}))$, and forge a Cloud POST claiming `id_rsu1`.
+   - Enforcing Step 2's mutually-authenticated Gateway ↔ Cloud HTTPS channel (authenticated via the CA-signed Gateway certificate $CY_g$) eliminated the attack and proved `CloudAcceptsData1/2 ==> VehSendsData1/2 = TRUE`.
+2. **Consume-Once Replay Protection for `Forwarding_Notice` under a Compromised REE**:
+   - In [`src/ta/gateway_session.cpp`](src/ta/gateway_session.cpp), `RSU_2` atomically erases `mHandovers[auth_{i+2}]` upon granting `Forwarding_Request`, blocking OT radio replays (`selftest` 4l). However, ProVerif's `inj-event(Rsu2GrantsHandover)` check revealed that a compromised Normal World (REE) on `RSU_2` that records and replays *both* `E_{K_{rsu}}(Forwarding_Notice)` and `Forwarding_Request` within the same `t_c ± 1` (`1.5 s`) slot window could re-populate `mHandovers[auth_{i+2}]` and trigger a duplicate `Forwarding_Granted` (without breaking confidentiality of $K_{dh}$, $KT$, or $K_{G_2}$ or enabling impersonation). Maintaining a short-lived consumed-`auth_{i+2}` cache (or monotonic sequence number inside `Forwarding_Notice`) closes this REE-level duplicate-grant vector completely.
+
+### 8.4 Running the Suite & Verified Terminal Output
+
+```bash
+make proverif          # or: make verify-security
+# Run a single model directly:
+./security/proverif/run-proverif.sh 01_full_protocol.pv
+```
+
+[`security/proverif/run-proverif.sh`](security/proverif/run-proverif.sh) automatically locates `proverif` in `PATH`, `/nix/store/*-proverif-*/bin/proverif`, or via `nix-shell -p proverif`, runs all 5 models (~`69 s` total), and exits `0` only if every security property evaluates to `true` and every reachability sanity check evaluates to `false`:
+
+```text
+==============================================================================
+  PROVERIF FORMAL SECURITY VERIFICATION SUITE
+==============================================================================
+
+>>> Verifying 01_full_protocol.pv ...
+  [PASS][PROVEN]    RESULT not attacker(sec_uuid[]) is true.
+  [PASS][PROVEN]    RESULT not attacker(sec_fw_hash[]) is true.
+  [PASS][PROVEN]    RESULT not attacker(sec_data_1[]) is true.
+  [PASS][PROVEN]    RESULT not attacker(sec_data_2[]) is true.
+  [PASS][PROVEN]    RESULT not attacker(sec_t_i[]) is true.
+  [PASS][PROVEN]    RESULT not event(KeyLeaked(lbl)) is true.
+  [PASS][REACHABLE] RESULT not event(OpReceivesActive03(sec_uuid[],sec_fw_hash[])) is false.
+  [PASS][REACHABLE] RESULT not event(CloudAcceptsData1(sec_data_1[])) is false.
+  [PASS][REACHABLE] RESULT not event(VehCompletesHandover(a,b,c,d)) is false.
+  [PASS][REACHABLE] RESULT not event(CloudAcceptsData2(sec_data_2[])) is false.
+  [PASS][PROVEN]    RESULT inj-event(Rsu1AuthVehicle(auth_d_4,k_dg1_2)) ==> inj-event(VehStartAuth(auth_d_4,k_dg1_2)) is true.
+  [PASS][PROVEN]    RESULT inj-event(VehAcceptsRsu1(auth_d_4,k_dg1_2,k_g1_3)) ==> inj-event(Rsu1GrantsAuth(auth_d_4,k_dg1_2,k_g1_3)) is true.
+  [PASS][PROVEN]    RESULT event(EsaConfirmsVehicle(u_1,fw_1,k_de_2)) ==> event(VehDerivesKde(u_1,fw_1,k_de_2)) is true.
+  [PASS][PROVEN]    RESULT event(OpReceivesActive03(u_1,fw_1)) ==> event(EsaConfirmsVehicle(u_1,fw_1,k_de_2)) is true.
+  [PASS][PROVEN]    RESULT event(CloudAcceptsData1(d1)) ==> event(VehSendsData1(d1)) is true.
+  [PASS][PROVEN]    RESULT event(Rsu2AcceptsNotice(y_v_3,tau_2,auth_d_4)) ==> event(Rsu1SendsNotice(y_v_3,tau_2,auth_d_4)) is true.
+  [PASS][PROVEN]    RESULT event(Rsu2GrantsHandover(auth_d_4,k_dh_2,kt_2,k_g2_3)) ==> event(VehRequestsHandover(auth_d_4,k_dh_2,kt_2)) is true.
+  [PASS][PROVEN]    RESULT event(VehCompletesHandover(auth_d_4,k_dh_2,kt_2,k_g2_3)) ==> event(Rsu2GrantsHandover(auth_d_4,k_dh_2,kt_2,k_g2_3)) is true.
+  [PASS][PROVEN]    RESULT event(CloudAcceptsData2(d2)) ==> event(VehSendsData2(d2)) is true.
+  Summary (01_full_protocol.pv): 15 security properties PROVEN, 4 reachability checks confirmed (35s)
+
+>>> Verifying 02_compromised_source_rsu.pv ...
+  Summary (02_compromised_source_rsu.pv): 4 security properties PROVEN, 1 reachability checks confirmed (13s)
+
+>>> Verifying 03_compromised_target_rsu.pv ...
+  Summary (03_compromised_target_rsu.pv): 5 security properties PROVEN, 2 reachability checks confirmed (8s)
+
+>>> Verifying 04_pfs_longterm_compromise.pv ...
+  Summary (04_pfs_longterm_compromise.pv): 6 security properties PROVEN, 2 reachability checks confirmed (13s)
+
+>>> Verifying 05_secrecy_forwarding_injective.pv ...
+  Summary (05_secrecy_forwarding_injective.pv): 3 security properties PROVEN, 1 reachability checks confirmed (1s)
+
+==============================================================================
+  PROVERIF SUITE PASSED: 33 security properties PROVEN, 10 reachability checks confirmed
+==============================================================================
+```

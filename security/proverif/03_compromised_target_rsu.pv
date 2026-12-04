@@ -1,0 +1,253 @@
+(* ============================================================================
+ * Model 03: Compromised Target RSU G_{i+2} — Pre-Handover Secrecy & ESA Isolation
+ *
+ * Threat Scenario (ProVerif phase 0 -> phase 1):
+ *   - Phase 0: Full Secure Bootstrap on RSU_1, pre-handover telemetry (sec_data_1)
+ *     on RSU_1 -> Cloud, and Secrecy Forwarding RSU_1 -> RSU_2.
+ *   - Phase 1: Total compromise of Target RSU_2! The adversary obtains EVERY
+ *     secret held by RSU_2: X_gw2, K_rsu12, K_G2, K_dh, KT, KT^32, and tau_12.
+ *
+ * Proves Mathematically (ALL MUST BE TRUE):
+ *   1. Pre-Handover Backward Secrecy:
+ *        Even knowing X_gw2, K_dh, KT, K_G2, tau_12, and K_rsu12, a compromised
+ *        RSU_2 CANNOT derive K_dg1, K_G1, K_esa1, volatile t_i, or decrypt
+ *        pre-handover telemetry sec_data_1!
+ *   2. Vehicle Identity & ESA Channel Isolation:
+ *        A compromised RSU_2 NEVER learns UUID_d, SHA256(fw_d), Id_d, or K_de!
+ * ============================================================================ *)
+
+free c_radio: channel.
+free c_backhaul: channel.
+free c_op_esa: channel [private].
+
+type id.
+type scalar.
+type point.
+type key.
+type skey.
+type pkey.
+type cert.
+type purpose.
+type slot.
+type key_label.
+
+free id_rsu1, id_rsu2, id_rsu3, id_esa, id_cloud: id.
+free m_otp: bitstring.
+
+const TAG_AUTH_REQ, TAG_AUTH_GRANTED, TAG_ACTIVE_01, TAG_SECURE_DATA: purpose.
+const TAG_HANDOVER_PREDICT, TAG_TAU, TAG_KT, TAG_FWD_REQ, TAG_FWD_GRANTED: purpose.
+
+const MSG_ACT_TOKEN, MSG_ECDH_REQ, MSG_ECDH_RESP, MSG_AUTH_REQ: bitstring.
+const MSG_AUTH_GRANTED, MSG_ACTIVE_01, MSG_ACTIVE_02, MSG_ACTIVE_03: bitstring.
+const MSG_SECURE_DATA, MSG_CLOUD_POST, MSG_HO_PREDICT: bitstring.
+const MSG_FWD_NOTICE, MSG_FWD_REQ, MSG_FWD_GRANTED: bitstring.
+
+const LBL_ID_D, LBL_K_DE, LBL_K_DG1, LBL_K_G1, LBL_K_ESA1: key_label.
+
+fun dh_pub(scalar): point.
+fun dh(scalar, point): point.
+equation forall a: scalar, b: scalar;
+    dh(a, dh_pub(b)) = dh(b, dh_pub(a)).
+
+fun pk_ca(skey): pkey.
+fun sign_cert(skey, id, point): cert.
+reduc forall sk: skey, who: id, y: point;
+    verify_cert(pk_ca(sk), sign_cert(sk, who, y)) = (who, y).
+
+fun aead_enc(key, bitstring): bitstring.
+reduc forall k: key, m: bitstring;
+    aead_dec(k, aead_enc(k, m)) = m.
+
+fun aes_auth_d(key): bitstring.
+fun aes_auth_eg(key, point): bitstring.
+fun aes_auth_de(key, bitstring): bitstring.
+
+fun point_to_key(point): key.
+fun k_esa_kdf(point, point, point): key.
+fun k_rsu_kdf(point, point, point): key.
+fun k_cloud_kdf(point): key.
+fun id_d_kdf(bitstring, bitstring): key.
+fun auth_de_hash(bitstring, bitstring, point): bitstring.
+fun k_de_kdf(key, bitstring, bitstring, bitstring): key.
+fun h1(bitstring): bitstring.
+fun h2(key, bitstring): bitstring.
+fun kt32_kdf(key, point): key.
+fun nonce_slot(bitstring, slot): bitstring.
+fun slot_nonce(slot): bitstring.
+fun xor_pt_tok(point, bitstring): bitstring.
+fun mac(key, purpose, bitstring, bitstring): bitstring.
+fun mac_key(key, purpose, bitstring, bitstring): key.
+fun id_bs(id): bitstring.
+
+free sec_uuid: bitstring [private].
+free sec_fw_hash: bitstring [private].
+free sec_data_1: bitstring [private].
+free sec_data_2: bitstring [private].
+free sec_t_i: slot [private].
+
+event KeyLeaked(key_label).
+event CloudAcceptsData1(bitstring).
+event HandoverDone().
+
+(* --- Secrecy Queries under Total Target RSU_2 Compromise (ALL MUST BE TRUE) --- *)
+query lbl: key_label;
+    attacker(sec_uuid);
+    attacker(sec_fw_hash);
+    attacker(sec_data_1);
+    attacker(sec_t_i);
+    event(KeyLeaked(lbl)) ==> false.
+
+(* --- Reachability Sanity Checks (MUST BE FALSE -> protocol completes before compromise!) --- *)
+query event(CloudAcceptsData1(sec_data_1));
+      event(HandoverDone()).
+
+process
+    new sk_ca: skey;
+    let ca_pub = pk_ca(sk_ca) in
+    new x_e: scalar;
+    new x_gw1: scalar;
+    new x_gw2: scalar;
+    new x_gw3: scalar;
+    new x_cloud: scalar;
+
+    let cert_esa = sign_cert(sk_ca, id_esa, dh_pub(x_e)) in
+    let cert_gw1 = sign_cert(sk_ca, id_rsu1, dh_pub(x_gw1)) in
+    let cert_gw2 = sign_cert(sk_ca, id_rsu2, dh_pub(x_gw2)) in
+    let cert_gw3 = sign_cert(sk_ca, id_rsu3, dh_pub(x_gw3)) in
+    let cert_cloud = sign_cert(sk_ca, id_cloud, dh_pub(x_cloud)) in
+    out(c_backhaul, (ca_pub, cert_esa, cert_gw1, cert_gw2, cert_gw3, cert_cloud));
+
+    let (=id_esa, y_e: point) = verify_cert(ca_pub, cert_esa) in
+    let (=id_rsu1, y_gw1: point) = verify_cert(ca_pub, cert_gw1) in
+    let (=id_rsu2, y_gw2: point) = verify_cert(ca_pub, cert_gw2) in
+    let (=id_rsu3, y_gw3: point) = verify_cert(ca_pub, cert_gw3) in
+    let (=id_cloud, y_cloud: point) = verify_cert(ca_pub, cert_cloud) in
+
+    let k_esa1 = k_esa_kdf(dh(x_gw1, y_e), y_gw1, y_e) in
+    let k_rsu12 = k_rsu_kdf(dh(x_gw1, y_gw2), y_gw1, y_gw2) in
+    new x_s1: scalar; let y_s1 = dh_pub(x_s1) in let k_eg1 = k_cloud_kdf(dh(x_s1, y_cloud)) in
+    new x_s2: scalar; let y_s2 = dh_pub(x_s2) in let k_eg2 = k_cloud_kdf(dh(x_s2, y_cloud)) in
+    new k_g1: key;
+    new k_g2: key;
+
+    (
+        (* Operator + ESA *)
+        (
+            new t_0: slot; new t_f: slot;
+            let id_d = id_d_kdf(sec_uuid, sec_fw_hash) in
+            let auth_d = aes_auth_d(id_d) in
+            let auth_eg = aes_auth_eg(id_d, y_e) in
+            out(c_backhaul, aead_enc(k_esa1, (MSG_ACT_TOKEN, t_0, t_f, auth_d, auth_eg)));
+            in(c_backhaul, act02_ct: bitstring);
+            let (=MSG_ACTIVE_02, =auth_d, otp_active: bitstring, auth_de: bitstring) = aead_dec(k_esa1, act02_ct) in
+            0
+        )
+      | (* RSU_1 TA *)
+        (
+            in(c_backhaul, tok_ct: bitstring);
+            let (=MSG_ACT_TOKEN, t_0: slot, t_f: slot, auth_d: bitstring, auth_eg: bitstring) = aead_dec(k_esa1, tok_ct) in
+            in(c_radio, (=MSG_ECDH_REQ, y_v: point));
+            new x_g: scalar;
+            let y_g = dh_pub(x_g) in
+            let k_dg1 = point_to_key(dh(x_g, y_v)) in
+            out(c_radio, (MSG_ECDH_RESP, y_g));
+            in(c_radio, (=MSG_AUTH_REQ, otp_req: bitstring));
+            if otp_req = mac(k_dg1, TAG_AUTH_REQ, nonce_slot(auth_d, sec_t_i), m_otp) then
+                new t_g: slot;
+                let otp_granted = mac(k_dg1, TAG_AUTH_GRANTED, nonce_slot(auth_d, t_g), (y_gw2, k_g1, y_e, auth_eg)) in
+                out(c_radio, (MSG_AUTH_GRANTED, t_g, aead_enc(k_dg1, (MSG_AUTH_GRANTED, otp_granted, y_gw2, k_g1, y_e, auth_eg))));
+                in(c_radio, (=MSG_ACTIVE_01, t_a: slot, act01_ct: bitstring));
+                let (=MSG_ACTIVE_01, =auth_d, otp_active: bitstring, auth_de: bitstring) = aead_dec(k_dg1, act01_ct) in
+                if otp_active = mac(k_dg1, TAG_ACTIVE_01, nonce_slot(auth_d, t_a), (auth_d, auth_de)) then
+                    out(c_backhaul, aead_enc(k_esa1, (MSG_ACTIVE_02, auth_d, otp_active, auth_de)));
+                    in(c_radio, (=MSG_SECURE_DATA, t_d1: slot, =auth_d, ct_data1: bitstring, otp_d1: bitstring));
+                    if otp_d1 = mac(k_dg1, TAG_SECURE_DATA, nonce_slot(auth_d, t_d1), ct_data1) then
+                        let (=MSG_SECURE_DATA, plain_d1: bitstring) = aead_dec(k_g1, ct_data1) in
+                        out(c_backhaul, (MSG_CLOUD_POST, id_rsu1, y_s1, aead_enc(k_eg1, (MSG_CLOUD_POST, plain_d1))));
+                        in(c_radio, (=MSG_HO_PREDICT, t_p: slot, pred_ct: bitstring));
+                        let (=MSG_HO_PREDICT, =auth_d, =id_rsu2, otp_p: bitstring) = aead_dec(k_dg1, pred_ct) in
+                        if otp_p = mac(k_dg1, TAG_HANDOVER_PREDICT, nonce_slot(auth_d, t_p), id_bs(id_rsu2)) then
+                            let tau_12 = mac(k_dg1, TAG_TAU, slot_nonce(sec_t_i), m_otp) in
+                            out(c_backhaul, aead_enc(k_rsu12, (MSG_FWD_NOTICE, y_v, tau_12, auth_d)))
+        )
+      | (* RSU_2 TA — compromised completely in phase 1! *)
+        (
+            in(c_backhaul, notice_ct: bitstring);
+            let (=MSG_FWD_NOTICE, y_v: point, tau_12: bitstring, auth_d: bitstring) = aead_dec(k_rsu12, notice_ct) in
+            let k_dh = dh(x_gw2, y_v) in
+            let kt = mac_key(point_to_key(k_dh), TAG_KT, xor_pt_tok(k_dh, tau_12), m_otp) in
+            let kt32 = kt32_kdf(kt, k_dh) in
+            let auth_12 = h1(tau_12) in
+            let auth_prime_12 = h2(kt, auth_12) in
+            in(c_radio, (=MSG_FWD_REQ, t_c: slot, =auth_12, otp_fwd: bitstring));
+            if otp_fwd = mac(kt32, TAG_FWD_REQ, nonce_slot(auth_12, t_c), auth_12) then
+                new t_fg: slot;
+                let otp_fg = mac(kt32, TAG_FWD_GRANTED, nonce_slot(auth_prime_12, t_fg), (y_gw3, auth_prime_12, k_g2)) in
+                out(c_radio, (MSG_FWD_GRANTED, t_fg, aead_enc(kt, (MSG_FWD_GRANTED, y_gw3, auth_prime_12, k_g2, otp_fg))));
+                let k_dg2 = point_to_key(k_dh) in
+                in(c_radio, (=MSG_SECURE_DATA, t_d2: slot, =auth_d, ct_data2: bitstring, otp_d2: bitstring));
+                if otp_d2 = mac(k_dg2, TAG_SECURE_DATA, nonce_slot(auth_d, t_d2), ct_data2) then
+                    let (=MSG_SECURE_DATA, plain_d2: bitstring) = aead_dec(k_g2, ct_data2) in
+                    out(c_backhaul, (MSG_CLOUD_POST, id_rsu2, y_s2, aead_enc(k_eg2, (MSG_CLOUD_POST, plain_d2))));
+                    (* PHASE 1: TOTAL COMPROMISE OF RSU_2 — leak ALL RSU_2 secrets! *)
+                    phase 1;
+                    out(c_radio, (x_gw2, k_rsu12, k_g2, k_dh, kt, kt32, tau_12, auth_d))
+        )
+      | (* Cloud Sink *)
+        (
+            in(c_backhaul, (=MSG_CLOUD_POST, =id_rsu1, ys: point, ct1: bitstring));
+            let (=MSG_CLOUD_POST, p1: bitstring) = aead_dec(k_cloud_kdf(dh(x_cloud, ys)), ct1) in
+            event CloudAcceptsData1(p1)
+        )
+      | (* Vehicle *)
+        (
+            let id_d = id_d_kdf(sec_uuid, sec_fw_hash) in
+            let auth_d = aes_auth_d(id_d) in
+            new x_v: scalar;
+            let y_v = dh_pub(x_v) in
+            out(c_radio, (MSG_ECDH_REQ, y_v));
+            in(c_radio, (=MSG_ECDH_RESP, y_g: point));
+            let k_dg1 = point_to_key(dh(x_v, y_g)) in
+            out(c_radio, (MSG_AUTH_REQ, mac(k_dg1, TAG_AUTH_REQ, nonce_slot(auth_d, sec_t_i), m_otp)));
+            in(c_radio, (=MSG_AUTH_GRANTED, t_g: slot, ag_ct: bitstring));
+            let (=MSG_AUTH_GRANTED, otp_granted: bitstring, y_gw2_r: point, k_g1_r: key, y_e_r: point, auth_eg: bitstring) = aead_dec(k_dg1, ag_ct) in
+            if otp_granted = mac(k_dg1, TAG_AUTH_GRANTED, nonce_slot(auth_d, t_g), (y_gw2_r, k_g1_r, y_e_r, auth_eg))
+               && auth_eg = aes_auth_eg(id_d, y_e_r) then
+                let auth_de = aes_auth_de(id_d, auth_de_hash(sec_uuid, sec_fw_hash, y_e_r)) in
+                new t_a: slot;
+                let otp_active = mac(k_dg1, TAG_ACTIVE_01, nonce_slot(auth_d, t_a), (auth_d, auth_de)) in
+                let k_de = k_de_kdf(id_d, auth_d, auth_de, otp_active) in
+                out(c_radio, (MSG_ACTIVE_01, t_a, aead_enc(k_dg1, (MSG_ACTIVE_01, auth_d, otp_active, auth_de))));
+                new t_d1: slot;
+                let ct_data1 = aead_enc(k_g1_r, (MSG_SECURE_DATA, sec_data_1)) in
+                out(c_radio, (MSG_SECURE_DATA, t_d1, auth_d, ct_data1, mac(k_dg1, TAG_SECURE_DATA, nonce_slot(auth_d, t_d1), ct_data1)));
+                new t_p: slot;
+                let otp_p = mac(k_dg1, TAG_HANDOVER_PREDICT, nonce_slot(auth_d, t_p), id_bs(id_rsu2)) in
+                out(c_radio, (MSG_HO_PREDICT, t_p, aead_enc(k_dg1, (MSG_HO_PREDICT, auth_d, id_rsu2, otp_p))));
+                let tau_12 = mac(k_dg1, TAG_TAU, slot_nonce(sec_t_i), m_otp) in
+                let k_dh = dh(x_v, y_gw2_r) in
+                let kt = mac_key(point_to_key(k_dh), TAG_KT, xor_pt_tok(k_dh, tau_12), m_otp) in
+                let kt32 = kt32_kdf(kt, k_dh) in
+                let auth_12 = h1(tau_12) in
+                let auth_prime_12 = h2(kt, auth_12) in
+                new t_c: slot;
+                out(c_radio, (MSG_FWD_REQ, t_c, auth_12, mac(kt32, TAG_FWD_REQ, nonce_slot(auth_12, t_c), auth_12)));
+                in(c_radio, (=MSG_FWD_GRANTED, t_fg: slot, fg_ct: bitstring));
+                let (=MSG_FWD_GRANTED, y_gw3_r: point, =auth_prime_12, k_g2_r: key, otp_fg: bitstring) = aead_dec(kt, fg_ct) in
+                if otp_fg = mac(kt32, TAG_FWD_GRANTED, nonce_slot(auth_prime_12, t_fg), (y_gw3_r, auth_prime_12, k_g2_r)) then
+                    event HandoverDone();
+                    let k_dg2 = point_to_key(k_dh) in
+                    new t_d2: slot;
+                    let ct_data2 = aead_enc(k_g2_r, (MSG_SECURE_DATA, sec_data_2)) in
+                    out(c_radio, (MSG_SECURE_DATA, t_d2, auth_d, ct_data2, mac(k_dg2, TAG_SECURE_DATA, nonce_slot(auth_d, t_d2), ct_data2)));
+                    (* Check pre-handover & ESA secrecy AFTER Phase 1 RSU_2 compromise *)
+                    phase 1;
+                    in(c_radio, g_k: key);
+                    if g_k = id_d then event KeyLeaked(LBL_ID_D)
+                    else if g_k = k_de then event KeyLeaked(LBL_K_DE)
+                    else if g_k = k_dg1 then event KeyLeaked(LBL_K_DG1)
+                    else if g_k = k_g1_r then event KeyLeaked(LBL_K_G1)
+                    else if g_k = k_esa1 then event KeyLeaked(LBL_K_ESA1)
+        )
+    )
+

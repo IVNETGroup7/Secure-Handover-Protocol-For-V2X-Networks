@@ -8,7 +8,7 @@
 
 OTP ?= ascon
 
-.PHONY: all build run test vm vm-hil rpi3 sim sim-baseline1 sim-baseline2 sim-baseline3 hil-quad hil-baseline1 hil-baseline2 hil-baseline3 hil-baselines clean help
+.PHONY: all build run test vm vm-hil rpi3 sim sim-baseline1 sim-baseline2 sim-baseline3 hil-quad hil-baseline1 hil-baseline2 hil-baseline3 hil-baselines proverif verify-security clean help
 
 all: build
 
@@ -60,6 +60,9 @@ hil-baselines:
 	@test -n "$(PI_IP)" || { echo "error: pass PI_IP=<pi_ip> HIL_IFACE=<host_nic>" >&2; exit 2; }
 	./artery-sim/run-hil-baselines.sh --rebuild --iface "$(HIL_IFACE)" --pi-ip "$(PI_IP)" --otp "$(OTP)" $(if $(BASELINES),--baselines "$(BASELINES)") $(if $(RUNS),--runs "$(RUNS)") $(if $(GUI),--gui) $(if $(CSV_PREFIX),--suite-prefix "$(CSV_PREFIX)") $(if $(VERBOSE),--verbose)
 
+proverif verify-security:
+	./security/proverif/run-proverif.sh
+
 clean:
 	$(MAKE) -C rsu-optee-gateway clean
 	rm -rf build artery-sim/build artery-sim/scenario/results artery-sim/scenario/*.sealed \
@@ -81,4 +84,5 @@ help:
 	@echo "  make hil-baseline2 HIL_IFACE=<nic> [OTP=...] [GUI=1] [CSV_PREFIX=<path>]  Run standalone Baseline 2 5G NR RPi3 HIL"
 	@echo "  make hil-baseline3 HIL_IFACE=<nic> [OTP=...] [GUI=1] [CSV_PREFIX=<path>]  Run standalone Baseline 3 5G NR RPi3 HIL"
 	@echo "  make hil-baselines HIL_IFACE=<nic> PI_IP=<ip> [OTP=...] [RUNS=1] [BASELINES=baseline1,baseline2,baseline3,full]  Run sequential RPi3 HIL baseline suite"
+	@echo "  make proverif / make verify-security      Run ProVerif formal symbolic security verification suite (5 models)"
 	@echo "  make clean                                Clean build artifacts, sealed state files, and simulation results"

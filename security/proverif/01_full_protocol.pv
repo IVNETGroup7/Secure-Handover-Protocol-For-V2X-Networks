@@ -1,0 +1,411 @@
+(* ============================================================================
+ * Model 01: End-to-End Formal Security Verification (ProVerif 2.05)
+ * Protocol: Secure IIoT Bootstrap + OT->IT Secure Marshaling +
+ *           CTRA-Triggered V2X Secrecy Forwarding (OP-TEE RSU Architecture)
+ *
+ * Adversary Model:
+ *   - Full Dolev-Yao attacker controlling BOTH:
+ *       1. OT 5G NR Wireless Channel (c_radio, public)
+ *       2. IT Backhaul & Untrusted RSU Normal World / REE (c_backhaul, public)
+ *   - Only the administrative Human Operator <-> ESA IT channel (c_op_esa) is
+ *     private (matching Secure IIoT Bootstrap Spec Section 1 / Phase A).
+ *   - Step 2 (Gateway CA Bootstrapping, mutually-authenticated HTTPS with ESA
+ *     and Cloud, and Peer RSU Registration) runs ONCE per RSU inside OP-TEE TA,
+ *     followed by unbounded concurrent sessions (!).
+ *
+ * Verified Properties:
+ *   1. Confidentiality / Secrecy (5 free secrets + 11 derived keys -> TRUE)
+ *   2. Protocol Reachability (4 sanity checks -> FALSE, proving non-vacuity)
+ *   3. Injective & Correspondence Mutual Auth + E2E Integrity (9 -> TRUE)
+ * ============================================================================ *)
+
+(* --- Channels --- *)
+free c_radio: channel.            (* Public: 5G NR OT radio + RSU Normal World 0x88b5 *)
+free c_backhaul: channel.         (* Public: IT backhaul + RSU Normal World 0x88b6 *)
+free c_op_esa: channel [private]. (* Private: Administrative Operator <-> ESA HTTPS *)
+
+(* --- Types --- *)
+type id.        (* Entity identifiers: rsu1, rsu2, rsu3, esa, cloud *)
+type scalar.    (* NIST P-256 private scalar *)
+type point.     (* NIST P-256 public point *)
+type key.       (* Symmetric 256-bit / 128-bit key *)
+type skey.      (* Root CA ECDSA signing private key *)
+type pkey.      (* Root CA ECDSA verification public key *)
+type cert.      (* CA-signed X.509 certificate *)
+type purpose.   (* Theorem 2 domain-separation tag for OTP/MAC *)
+type slot.      (* PTP-synchronized 0.5 s OTP time slot *)
+type key_label. (* Symbolic label for derived-key secrecy verification *)
+
+(* --- Public Entity Identifiers & Constants --- *)
+free id_rsu1, id_rsu2, id_rsu3, id_esa, id_cloud: id.
+free m_otp: bitstring. (* Public OTP message: "secure-bootstrap OTP_dt" *)
+
+(* Domain-separated OTP/MAC purposes (src/common/Otp.cpp: Ascon-AEAD128 / Poly1305-AES) *)
+const TAG_AUTH_REQ: purpose.
+const TAG_AUTH_GRANTED: purpose.
+const TAG_ACTIVE_01: purpose.
+const TAG_SECURE_DATA: purpose.
+const TAG_HANDOVER_PREDICT: purpose.
+const TAG_TAU: purpose.
+const TAG_KT: purpose.
+const TAG_FWD_REQ: purpose.
+const TAG_FWD_GRANTED: purpose.
+
+(* Protocol Message Type Tags *)
+const MSG_ACT_TOKEN: bitstring.
+const MSG_ECDH_REQ: bitstring.
+const MSG_ECDH_RESP: bitstring.
+const MSG_AUTH_REQ: bitstring.
+const MSG_AUTH_GRANTED: bitstring.
+const MSG_ACTIVE_01: bitstring.
+const MSG_ACTIVE_02: bitstring.
+const MSG_ACTIVE_03: bitstring.
+const MSG_SECURE_DATA: bitstring.
+const MSG_CLOUD_POST: bitstring.
+const MSG_HO_PREDICT: bitstring.
+const MSG_FWD_NOTICE: bitstring.
+const MSG_FWD_REQ: bitstring.
+const MSG_FWD_GRANTED: bitstring.
+
+(* Derived-key secrecy labels *)
+const LBL_ID_D, LBL_K_DG1, LBL_K_G1, LBL_K_DE: key_label.
+const LBL_K_ESA1, LBL_K_RSU12: key_label.
+const LBL_TAU_12, LBL_K_DH, LBL_KT, LBL_KT32, LBL_K_G2: key_label.
+
+(* --- Diffie-Hellman (NIST P-256 ECDH) --- *)
+fun dh_pub(scalar): point.
+fun dh(scalar, point): point.
+equation forall a: scalar, b: scalar;
+    dh(a, dh_pub(b)) = dh(b, dh_pub(a)).
+
+(* --- Root CA X.509 Signatures --- *)
+fun pk_ca(skey): pkey.
+fun sign_cert(skey, id, point): cert.
+reduc forall sk: skey, who: id, y: point;
+    verify_cert(pk_ca(sk), sign_cert(sk, who, y)) = (who, y).
+
+(* --- Symmetric Primitives: AEAD (AES-GCM), Deterministic Token AES, SHA-256, OTP/MAC --- *)
+fun aead_enc(key, bitstring): bitstring.
+reduc forall k: key, m: bitstring;
+    aead_dec(k, aead_enc(k, m)) = m.
+
+fun aes_auth_d(key): bitstring.                           (* Auth_d = AES(Id_d, Id_d) *)
+fun aes_auth_eg(key, point): bitstring.                   (* Auth_eg = AES(Id_d, CY_e) *)
+fun aes_auth_de(key, bitstring): bitstring.               (* Auth_de = AES(Id_d, SHA256(UUID||fw||CY_e)) *)
+
+fun point_to_key(point): key.
+fun k_esa_kdf(point, point, point): key.                  (* SHA256(ECDH(X_gw, Y_e) || Y_gw || Y_e) *)
+fun k_tls_kdf(point, point, point): key.                  (* Mutually-authenticated RSU <-> Cloud HTTPS *)
+fun k_rsu_kdf(point, point, point): key.                  (* SHA256("rsu-peer" || ECDH || Y_1 || Y_2) *)
+fun k_cloud_kdf(point): key.                              (* SHA256(ECDH(X_s, Y_cloud)) *)
+fun id_d_kdf(bitstring, bitstring): key.                  (* Id_d = SHA256(UUID_d || SHA256(fw_d)) *)
+fun auth_de_hash(bitstring, bitstring, point): bitstring. (* SHA256(UUID_d || SHA256(fw_d) || Y_e) *)
+fun k_de_kdf(key, bitstring, bitstring, bitstring): key.  (* SHA256(Id_d || Auth_d || Auth_de || OTP_active) *)
+fun h1(bitstring): bitstring.                             (* SHA256(tau_{i+2}) -> auth_{i+2} *)
+fun h2(key, bitstring): bitstring.                        (* SHA256(KT_i || auth_{i+2}) -> auth'_{i+2} *)
+fun kt32_kdf(key, point): key.                            (* SHA256(KT_i || K_dh_i) -> KT_i^32 *)
+fun nonce_slot(bitstring, slot): bitstring.               (* Auth_d xor t_slot *)
+fun slot_nonce(slot): bitstring.                          (* 0..0 || t_i *)
+fun xor_pt_tok(point, bitstring): bitstring.              (* K_dh_i xor tau_{i+2} *)
+fun mac(key, purpose, bitstring, bitstring): bitstring.   (* Domain-separated Ascon / Poly1305 OTP *)
+fun mac_key(key, purpose, bitstring, bitstring): key.     (* KT_i = MAC(K_dh_i, K_dh_i xor tau, m) *)
+fun id_bs(id): bitstring.
+
+(* ============================================================================
+ * Secrecy Targets & Events
+ * ============================================================================ *)
+free sec_uuid: bitstring [private].
+free sec_fw_hash: bitstring [private].
+free sec_data_1: bitstring [private].
+free sec_data_2: bitstring [private].
+free sec_t_i: slot [private].
+
+event KeyLeaked(key_label).
+event OpRequestsActivation(bitstring, bitstring, point).
+event VehStartAuth(bitstring, key).
+event Rsu1AuthVehicle(bitstring, key).
+event Rsu1GrantsAuth(bitstring, key, key).
+event VehAcceptsRsu1(bitstring, key, key).
+event VehDerivesKde(bitstring, bitstring, key).
+event EsaConfirmsVehicle(bitstring, bitstring, key).
+event OpReceivesActive03(bitstring, bitstring).
+
+event VehSendsData1(bitstring).
+event CloudAcceptsData1(bitstring).
+event VehSendsData2(bitstring).
+event CloudAcceptsData2(bitstring).
+
+event VehSendsPredict(bitstring, id).
+event Rsu1SendsNotice(point, bitstring, bitstring).
+event Rsu2AcceptsNotice(point, bitstring, bitstring).
+event VehRequestsHandover(bitstring, point, key).
+event Rsu2GrantsHandover(bitstring, point, key, key).
+event VehCompletesHandover(bitstring, point, key, key).
+
+(* ============================================================================
+ * Security Queries
+ * ============================================================================ *)
+
+(* Group 1: Direct Secrecy + Derived-Key Secrecy (ALL MUST BE TRUE) *)
+query lbl: key_label;
+    attacker(sec_uuid);
+    attacker(sec_fw_hash);
+    attacker(sec_data_1);
+    attacker(sec_data_2);
+    attacker(sec_t_i);
+    event(KeyLeaked(lbl)) ==> false.
+
+(* Group 2: Protocol Reachability Sanity Checks (ALL MUST BE FALSE -> non-vacuous!) *)
+query a: bitstring, b: point, c: key, d: key;
+    event(OpReceivesActive03(sec_uuid, sec_fw_hash));
+    event(CloudAcceptsData1(sec_data_1));
+    event(VehCompletesHandover(a, b, c, d));
+    event(CloudAcceptsData2(sec_data_2)).
+
+(* Group 3: Authentication, Agreement & End-to-End Integrity (ALL MUST BE TRUE) *)
+(* 1. Bootstrap (Injective): RSU_1 authenticates Vehicle (fresh X_g -> 1-to-1) *)
+query auth_d: bitstring, k_dg1: key;
+    inj-event(Rsu1AuthVehicle(auth_d, k_dg1)) ==> inj-event(VehStartAuth(auth_d, k_dg1)).
+
+(* 2. Bootstrap (Injective): Vehicle authenticates RSU_1 via Auth_eg + fresh OTP_granted *)
+query auth_d: bitstring, k_dg1: key, k_g1: key;
+    inj-event(VehAcceptsRsu1(auth_d, k_dg1, k_g1)) ==> inj-event(Rsu1GrantsAuth(auth_d, k_dg1, k_g1)).
+
+(* 3-9. Correspondence Agreement across Bootstrap Phase C, Backhaul, Handover & Cloud *)
+query u: bitstring, fw: bitstring, k_de: key, d1: bitstring, d2: bitstring,
+      y_v: point, tau: bitstring, auth_d: bitstring, k_dh: point, kt: key, k_g2: key;
+    (* 3. Bootstrap Phase C (Theorem 2): ESA & Vehicle agree on K_de *)
+    event(EsaConfirmsVehicle(u, fw, k_de)) ==> event(VehDerivesKde(u, fw, k_de));
+    (* 4. Bootstrap Phase C: Human Operator Active_03 implies ESA confirmed vehicle *)
+    event(OpReceivesActive03(u, fw)) ==> event(EsaConfirmsVehicle(u, fw, k_de));
+    (* 5. OT->IT Secure Marshaling (Pre-Handover): Cloud data authenticity *)
+    event(CloudAcceptsData1(d1)) ==> event(VehSendsData1(d1));
+    (* 6. Secrecy Forwarding Backhaul: RSU_2 authenticates RSU_1's Forwarding_Notice under K_rsu *)
+    event(Rsu2AcceptsNotice(y_v, tau, auth_d)) ==> event(Rsu1SendsNotice(y_v, tau, auth_d));
+    (* 7. Secrecy Forwarding (Conjecture 1 & 2): RSU_2 authenticates Vehicle *)
+    event(Rsu2GrantsHandover(auth_d, k_dh, kt, k_g2)) ==> event(VehRequestsHandover(auth_d, k_dh, kt));
+    (* 8. Secrecy Forwarding (Conjecture 1 & 3): Vehicle authenticates RSU_2 *)
+    event(VehCompletesHandover(auth_d, k_dh, kt, k_g2)) ==> event(Rsu2GrantsHandover(auth_d, k_dh, kt, k_g2));
+    (* 9. OT->IT Secure Marshaling (Post-Handover on RSU_2): Cloud data authenticity *)
+    event(CloudAcceptsData2(d2)) ==> event(VehSendsData2(d2)).
+
+(* ============================================================================
+ * Process Definitions
+ * ============================================================================ *)
+
+let HumanOperator(y_gw1: point) =
+    new t_0: slot;
+    new t_f: slot;
+    event OpRequestsActivation(sec_uuid, sec_fw_hash, y_gw1);
+    out(c_op_esa, (y_gw1, t_0, t_f, sec_uuid, sec_fw_hash));
+    in(c_op_esa, (=MSG_ACTIVE_03, u_ack: bitstring, fw_ack: bitstring));
+    if u_ack = sec_uuid && fw_ack = sec_fw_hash then
+        event OpReceivesActive03(u_ack, fw_ack).
+
+let ESA_Session(y_e: point, y_gw1: point, k_esa1: key) =
+    in(c_op_esa, (=y_gw1, t_0: slot, t_f: slot, u: bitstring, fw: bitstring));
+    let id_d = id_d_kdf(u, fw) in
+    let auth_d = aes_auth_d(id_d) in
+    let auth_eg = aes_auth_eg(id_d, y_e) in
+    out(c_backhaul, aead_enc(k_esa1, (MSG_ACT_TOKEN, t_0, t_f, auth_d, auth_eg)));
+    in(c_backhaul, act02_ct: bitstring);
+    let (=MSG_ACTIVE_02, =auth_d, otp_active: bitstring, auth_de: bitstring) = aead_dec(k_esa1, act02_ct) in
+    let expected_auth_de = aes_auth_de(id_d, auth_de_hash(u, fw, y_e)) in
+    if auth_de = expected_auth_de then
+        let k_de = k_de_kdf(id_d, auth_d, auth_de, otp_active) in
+        event EsaConfirmsVehicle(u, fw, k_de);
+        out(c_op_esa, (MSG_ACTIVE_03, u, fw)).
+
+let CloudSink1(x_cloud: scalar, k_tls_cloud1: key) =
+    in(c_backhaul, post1_tls: bitstring);
+    let (=MSG_CLOUD_POST, =id_rsu1, y_s1: point, ct1: bitstring) = aead_dec(k_tls_cloud1, post1_tls) in
+    let k_eg1 = k_cloud_kdf(dh(x_cloud, y_s1)) in
+    let (=MSG_CLOUD_POST, payload1: bitstring) = aead_dec(k_eg1, ct1) in
+    event CloudAcceptsData1(payload1).
+
+let CloudSink2(x_cloud: scalar, k_tls_cloud2: key) =
+    in(c_backhaul, post2_tls: bitstring);
+    let (=MSG_CLOUD_POST, =id_rsu2, y_s2: point, ct2: bitstring) = aead_dec(k_tls_cloud2, post2_tls) in
+    let k_eg2 = k_cloud_kdf(dh(x_cloud, y_s2)) in
+    let (=MSG_CLOUD_POST, payload2: bitstring) = aead_dec(k_eg2, ct2) in
+    event CloudAcceptsData2(payload2).
+
+let Rsu1_Session(y_e: point, y_gw2: point, k_esa1: key, k_rsu12: key, k_tls_cloud1: key, y_s1: point, k_eg1: key, k_g1: key) =
+    in(c_backhaul, tok_ct: bitstring);
+    let (=MSG_ACT_TOKEN, t_0: slot, t_f: slot, auth_d: bitstring, auth_eg: bitstring) = aead_dec(k_esa1, tok_ct) in
+    in(c_radio, (=MSG_ECDH_REQ, y_v: point));
+    new x_g: scalar;
+    let y_g = dh_pub(x_g) in
+    let k_dg1 = point_to_key(dh(x_g, y_v)) in
+    out(c_radio, (MSG_ECDH_RESP, y_g));
+    in(c_radio, (=MSG_AUTH_REQ, otp_req: bitstring));
+    let expected_otp_req = mac(k_dg1, TAG_AUTH_REQ, nonce_slot(auth_d, sec_t_i), m_otp) in
+    if otp_req = expected_otp_req then
+        event Rsu1AuthVehicle(auth_d, k_dg1);
+        new t_g: slot;
+        let otp_granted = mac(k_dg1, TAG_AUTH_GRANTED, nonce_slot(auth_d, t_g), (y_gw2, k_g1, y_e, auth_eg)) in
+        event Rsu1GrantsAuth(auth_d, k_dg1, k_g1);
+        out(c_radio, (MSG_AUTH_GRANTED, t_g, aead_enc(k_dg1, (MSG_AUTH_GRANTED, otp_granted, y_gw2, k_g1, y_e, auth_eg))));
+        in(c_radio, (=MSG_ACTIVE_01, t_a: slot, act01_ct: bitstring));
+        let (=MSG_ACTIVE_01, =auth_d, otp_active: bitstring, auth_de: bitstring) = aead_dec(k_dg1, act01_ct) in
+        let expected_otp_active = mac(k_dg1, TAG_ACTIVE_01, nonce_slot(auth_d, t_a), (auth_d, auth_de)) in
+        if otp_active = expected_otp_active then
+            out(c_backhaul, aead_enc(k_esa1, (MSG_ACTIVE_02, auth_d, otp_active, auth_de)));
+            in(c_radio, (=MSG_SECURE_DATA, t_d1: slot, =auth_d, ct_data1: bitstring, otp_d1: bitstring));
+            let expected_otp_d1 = mac(k_dg1, TAG_SECURE_DATA, nonce_slot(auth_d, t_d1), ct_data1) in
+            if otp_d1 = expected_otp_d1 then
+                let (=MSG_SECURE_DATA, plain_d1: bitstring) = aead_dec(k_g1, ct_data1) in
+                out(c_backhaul, aead_enc(k_tls_cloud1, (MSG_CLOUD_POST, id_rsu1, y_s1, aead_enc(k_eg1, (MSG_CLOUD_POST, plain_d1)))));
+                in(c_radio, (=MSG_HO_PREDICT, t_p: slot, pred_ct: bitstring));
+                let (=MSG_HO_PREDICT, =auth_d, =id_rsu2, otp_p: bitstring) = aead_dec(k_dg1, pred_ct) in
+                let expected_otp_p = mac(k_dg1, TAG_HANDOVER_PREDICT, nonce_slot(auth_d, t_p), id_bs(id_rsu2)) in
+                if otp_p = expected_otp_p then
+                    let tau_12 = mac(k_dg1, TAG_TAU, slot_nonce(sec_t_i), m_otp) in
+                    event Rsu1SendsNotice(y_v, tau_12, auth_d);
+                    out(c_backhaul, aead_enc(k_rsu12, (MSG_FWD_NOTICE, y_v, tau_12, auth_d))).
+
+let Rsu2_Session(x_gw2: scalar, y_gw3: point, k_rsu12: key, k_tls_cloud2: key, y_s2: point, k_eg2: key, k_g2: key) =
+    in(c_backhaul, notice_ct: bitstring);
+    let (=MSG_FWD_NOTICE, y_v: point, tau_12: bitstring, auth_d: bitstring) = aead_dec(k_rsu12, notice_ct) in
+    event Rsu2AcceptsNotice(y_v, tau_12, auth_d);
+    let k_dh = dh(x_gw2, y_v) in
+    let kt = mac_key(point_to_key(k_dh), TAG_KT, xor_pt_tok(k_dh, tau_12), m_otp) in
+    let kt32 = kt32_kdf(kt, k_dh) in
+    let auth_12 = h1(tau_12) in
+    let auth_prime_12 = h2(kt, auth_12) in
+    in(c_radio, (=MSG_FWD_REQ, t_c: slot, =auth_12, otp_fwd: bitstring));
+    let expected_otp_fwd = mac(kt32, TAG_FWD_REQ, nonce_slot(auth_12, t_c), auth_12) in
+    if otp_fwd = expected_otp_fwd then
+        new t_fg: slot;
+        let otp_fg = mac(kt32, TAG_FWD_GRANTED, nonce_slot(auth_prime_12, t_fg), (y_gw3, auth_prime_12, k_g2)) in
+        event Rsu2GrantsHandover(auth_d, k_dh, kt, k_g2);
+        out(c_radio, (MSG_FWD_GRANTED, t_fg, aead_enc(kt, (MSG_FWD_GRANTED, y_gw3, auth_prime_12, k_g2, otp_fg))));
+        let k_dg2 = point_to_key(k_dh) in
+        in(c_radio, (=MSG_SECURE_DATA, t_d2: slot, =auth_d, ct_data2: bitstring, otp_d2: bitstring));
+        let expected_otp_d2 = mac(k_dg2, TAG_SECURE_DATA, nonce_slot(auth_d, t_d2), ct_data2) in
+        if otp_d2 = expected_otp_d2 then
+            let (=MSG_SECURE_DATA, plain_d2: bitstring) = aead_dec(k_g2, ct_data2) in
+            out(c_backhaul, aead_enc(k_tls_cloud2, (MSG_CLOUD_POST, id_rsu2, y_s2, aead_enc(k_eg2, (MSG_CLOUD_POST, plain_d2))))).
+
+let Vehicle() =
+    let id_d = id_d_kdf(sec_uuid, sec_fw_hash) in
+    let auth_d = aes_auth_d(id_d) in
+    new x_v: scalar;
+    let y_v = dh_pub(x_v) in
+    out(c_radio, (MSG_ECDH_REQ, y_v));
+    in(c_radio, (=MSG_ECDH_RESP, y_g: point));
+    let k_dg1 = point_to_key(dh(x_v, y_g)) in
+    let otp_req = mac(k_dg1, TAG_AUTH_REQ, nonce_slot(auth_d, sec_t_i), m_otp) in
+    event VehStartAuth(auth_d, k_dg1);
+    out(c_radio, (MSG_AUTH_REQ, otp_req));
+    in(c_radio, (=MSG_AUTH_GRANTED, t_g: slot, ag_ct: bitstring));
+    let (=MSG_AUTH_GRANTED, otp_granted: bitstring, y_gw2: point, k_g1: key, y_e: point, auth_eg: bitstring) = aead_dec(k_dg1, ag_ct) in
+    let expected_otp_granted = mac(k_dg1, TAG_AUTH_GRANTED, nonce_slot(auth_d, t_g), (y_gw2, k_g1, y_e, auth_eg)) in
+    let expected_auth_eg = aes_auth_eg(id_d, y_e) in
+    if otp_granted = expected_otp_granted && auth_eg = expected_auth_eg then
+        event VehAcceptsRsu1(auth_d, k_dg1, k_g1);
+        let auth_de = aes_auth_de(id_d, auth_de_hash(sec_uuid, sec_fw_hash, y_e)) in
+        new t_a: slot;
+        let otp_active = mac(k_dg1, TAG_ACTIVE_01, nonce_slot(auth_d, t_a), (auth_d, auth_de)) in
+        let k_de = k_de_kdf(id_d, auth_d, auth_de, otp_active) in
+        event VehDerivesKde(sec_uuid, sec_fw_hash, k_de);
+        out(c_radio, (MSG_ACTIVE_01, t_a, aead_enc(k_dg1, (MSG_ACTIVE_01, auth_d, otp_active, auth_de))));
+        new t_d1: slot;
+        let ct_data1 = aead_enc(k_g1, (MSG_SECURE_DATA, sec_data_1)) in
+        let otp_d1 = mac(k_dg1, TAG_SECURE_DATA, nonce_slot(auth_d, t_d1), ct_data1) in
+        event VehSendsData1(sec_data_1);
+        out(c_radio, (MSG_SECURE_DATA, t_d1, auth_d, ct_data1, otp_d1));
+        new t_p: slot;
+        let otp_p = mac(k_dg1, TAG_HANDOVER_PREDICT, nonce_slot(auth_d, t_p), id_bs(id_rsu2)) in
+        event VehSendsPredict(auth_d, id_rsu2);
+        out(c_radio, (MSG_HO_PREDICT, t_p, aead_enc(k_dg1, (MSG_HO_PREDICT, auth_d, id_rsu2, otp_p))));
+        let tau_12 = mac(k_dg1, TAG_TAU, slot_nonce(sec_t_i), m_otp) in
+        let k_dh = dh(x_v, y_gw2) in
+        let kt = mac_key(point_to_key(k_dh), TAG_KT, xor_pt_tok(k_dh, tau_12), m_otp) in
+        let kt32 = kt32_kdf(kt, k_dh) in
+        let auth_12 = h1(tau_12) in
+        let auth_prime_12 = h2(kt, auth_12) in
+        new t_c: slot;
+        let otp_fwd = mac(kt32, TAG_FWD_REQ, nonce_slot(auth_12, t_c), auth_12) in
+        event VehRequestsHandover(auth_d, k_dh, kt);
+        out(c_radio, (MSG_FWD_REQ, t_c, auth_12, otp_fwd));
+        in(c_radio, (=MSG_FWD_GRANTED, t_fg: slot, fg_ct: bitstring));
+        let (=MSG_FWD_GRANTED, y_gw3: point, =auth_prime_12, k_g2: key, otp_fg: bitstring) = aead_dec(kt, fg_ct) in
+        let expected_otp_fg = mac(kt32, TAG_FWD_GRANTED, nonce_slot(auth_prime_12, t_fg), (y_gw3, auth_prime_12, k_g2)) in
+        if otp_fg = expected_otp_fg then
+            event VehCompletesHandover(auth_d, k_dh, kt, k_g2);
+            let k_dg2 = point_to_key(k_dh) in
+            new t_d2: slot;
+            let ct_data2 = aead_enc(k_g2, (MSG_SECURE_DATA, sec_data_2)) in
+            let otp_d2 = mac(k_dg2, TAG_SECURE_DATA, nonce_slot(auth_d, t_d2), ct_data2) in
+            event VehSendsData2(sec_data_2);
+            out(c_radio, (MSG_SECURE_DATA, t_d2, auth_d, ct_data2, otp_d2));
+            in(c_radio, (g_k: key, g_bs: bitstring, g_pt: point));
+            if g_k = id_d then event KeyLeaked(LBL_ID_D)
+            else if g_k = k_dg1 then event KeyLeaked(LBL_K_DG1)
+            else if g_k = k_g1 then event KeyLeaked(LBL_K_G1)
+            else if g_k = k_de then event KeyLeaked(LBL_K_DE)
+            else if g_bs = tau_12 then event KeyLeaked(LBL_TAU_12)
+            else if g_pt = k_dh then event KeyLeaked(LBL_K_DH)
+            else if g_k = kt then event KeyLeaked(LBL_KT)
+            else if g_k = kt32 then event KeyLeaked(LBL_KT32)
+            else if g_k = k_g2 then event KeyLeaked(LBL_K_G2).
+
+(* ============================================================================
+ * Main Process: Step 2 One-Time CA Provisioning + Unbounded Sessions (!)
+ * ============================================================================ *)
+process
+    new sk_ca: skey;
+    let ca_pub = pk_ca(sk_ca) in
+    new x_e: scalar;
+    new x_gw1: scalar;
+    new x_gw2: scalar;
+    new x_gw3: scalar;
+    new x_cloud: scalar;
+
+    let cert_esa = sign_cert(sk_ca, id_esa, dh_pub(x_e)) in
+    let cert_gw1 = sign_cert(sk_ca, id_rsu1, dh_pub(x_gw1)) in
+    let cert_gw2 = sign_cert(sk_ca, id_rsu2, dh_pub(x_gw2)) in
+    let cert_gw3 = sign_cert(sk_ca, id_rsu3, dh_pub(x_gw3)) in
+    let cert_cloud = sign_cert(sk_ca, id_cloud, dh_pub(x_cloud)) in
+
+    out(c_backhaul, (ca_pub, cert_esa, cert_gw1, cert_gw2, cert_gw3, cert_cloud));
+
+    (* Step 2: One-time startup CA cert verification & pairwise key derivation inside TAs *)
+    let (=id_esa, y_e: point) = verify_cert(ca_pub, cert_esa) in
+    let (=id_rsu1, y_gw1: point) = verify_cert(ca_pub, cert_gw1) in
+    let (=id_rsu2, y_gw2: point) = verify_cert(ca_pub, cert_gw2) in
+    let (=id_rsu3, y_gw3: point) = verify_cert(ca_pub, cert_gw3) in
+    let (=id_cloud, y_cloud: point) = verify_cert(ca_pub, cert_cloud) in
+
+    let k_esa1 = k_esa_kdf(dh(x_gw1, y_e), y_gw1, y_e) in
+    let k_esa1_esa = k_esa_kdf(dh(x_e, y_gw1), y_gw1, y_e) in
+    let k_rsu12_1 = k_rsu_kdf(dh(x_gw1, y_gw2), y_gw1, y_gw2) in
+    let k_rsu12_2 = k_rsu_kdf(dh(x_gw2, y_gw1), y_gw1, y_gw2) in
+    let k_tls_cloud1_r = k_tls_kdf(dh(x_gw1, y_cloud), y_gw1, y_cloud) in
+    let k_tls_cloud1_c = k_tls_kdf(dh(x_cloud, y_gw1), y_gw1, y_cloud) in
+    let k_tls_cloud2_r = k_tls_kdf(dh(x_gw2, y_cloud), y_gw2, y_cloud) in
+    let k_tls_cloud2_c = k_tls_kdf(dh(x_cloud, y_gw2), y_gw2, y_cloud) in
+
+    new x_s1: scalar;
+    let y_s1 = dh_pub(x_s1) in
+    let k_eg1 = k_cloud_kdf(dh(x_s1, y_cloud)) in
+    new k_g1: key;
+
+    new x_s2: scalar;
+    let y_s2 = dh_pub(x_s2) in
+    let k_eg2 = k_cloud_kdf(dh(x_s2, y_cloud)) in
+    new k_g2: key;
+
+    (
+        (in(c_radio, g: key);
+         if g = k_esa1 then event KeyLeaked(LBL_K_ESA1)
+         else if g = k_rsu12_1 then event KeyLeaked(LBL_K_RSU12))
+      | (!HumanOperator(y_gw1))
+      | (!ESA_Session(y_e, y_gw1, k_esa1_esa))
+      | (!Rsu1_Session(y_e, y_gw2, k_esa1, k_rsu12_1, k_tls_cloud1_r, y_s1, k_eg1, k_g1))
+      | (!Rsu2_Session(x_gw2, y_gw3, k_rsu12_2, k_tls_cloud2_r, y_s2, k_eg2, k_g2))
+      | (!CloudSink1(x_cloud, k_tls_cloud1_c))
+      | (!CloudSink2(x_cloud, k_tls_cloud2_c))
+      | (!Vehicle())
+    )

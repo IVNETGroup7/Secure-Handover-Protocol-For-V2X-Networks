@@ -14,13 +14,14 @@ Once bootstrapped with `rsu[0]`, the vehicle's purely kinematic **CTRA (Constant
 
 | Path | Contents |
 |---|---|
-| [`Makefile`](Makefile) | Top-level entrypoints (`build`, `run`, `vm`, `vm-hil`, `rpi3`, `sim`, `sim-baseline{1,2,3}`, `hil-quad`, `hil-baseline{1,2,3}`, `hil-baselines`, `clean`, `help`) |
+| [`Makefile`](Makefile) | Top-level entrypoints (`build`, `run`, `vm`, `vm-hil`, `rpi3`, `sim`, `sim-baseline{1,2,3}`, `hil-quad`, `hil-baseline{1,2,3}`, `hil-baselines`, `proverif`, `clean`, `help`) |
 | [`include/`](include) & [`src/`](src) | All C++17 headers (`include/<domain>/`) and implementations (`src/<domain>/`): `common/` (crypto, OTP `Ascon`/`Poly1305`, `SmartData`, `Handover`, codecs, `Trace`, `Traits`), `net/` (`RawSocket`, `Link`), `protocol/` (`VehicleAgent`, `BootstrapClient`, `HandoverClient`, `SecureDataClient`, `HumanOperator`, `ExternalSecurityAgent`), `gateway/` (RSU Normal World `PacketManager`, `TeeSession`, `Benchmark`, `selftest`, `rsu_node`, shared `gateway_ta.h`), `ta/` (OP-TEE Secure World TA `GatewayTaSession`, `crypto_tee`, `codec`, `ta_entry`), and `sim/` (CrowNet 5G NR / OMNeT++ modules + `CtraPredictor` + `.ned` files) |
 | [`rsu-optee-gateway/`](rsu-optee-gateway) | OP-TEE RSU gateway build & deployment scripts (`Makefile`, `ta/Makefile`, `ta/sub.mk`, `build-rpi3.sh`, `vm-make.sh`, `rpi3-sdk/`) |
 | [`artery-sim/`](artery-sim) | Host-PC CrowNet 5G NR (OMNeT++ 6.3 + INET 4 + Artery + Simu5G + SUMO) container, `Makefile`, `setup_artery.sh`, launchers (`run-sim.sh`, `run-hil-quad.sh`, `run-hil-baseline{1,2,3}.sh`, `run-hil-baselines.sh`), and `scenario/` |
 | [`setup-vm.sh`](setup-vm.sh) | Sets up the complementary Ubuntu 24.04 libvirt/KVM VM (`optee-arm64-vm`) with OP-TEE DevKit & `libteec` |
 | [`rsu-quad-ssh.sh`](rsu-quad-ssh.sh) | Launches 4 concurrent `rsu[0]`..`rsu[3]` OP-TEE gateway sessions on the Raspberry Pi 3 over SSH |
-| [`TESTS.md`](TESTS.md) | Comprehensive reference of every test, simulation, HIL setup, class, wire format, and expected output |
+| [`security/proverif/`](security/proverif) | Formal symbolic security verification suite in ProVerif 2.05 (`01`–`05` `.pv` models + `run-proverif.sh`) |
+| [`TESTS.md`](TESTS.md) | Comprehensive reference of every test, simulation, HIL setup, ProVerif model, class, wire format, and expected output |
 
 ---
 
@@ -76,6 +77,7 @@ make vm-hil [OTP=ascon|poly1305] # launch 4-RSU daemon inside VM (pair with: mak
 | `make hil-baseline2` | `HIL_IFACE=<nic>` *(required)*, `OTP=ascon\|poly1305`, `GUI=1`, `VERBOSE=1`, `CSV_PREFIX=<path>` | Runs standalone **Baseline 2** 5G NR RPi3 HIL (`HIL_RPi3_QuadRsu_Baseline2`: reactive Secrecy Forwarding without CTRA on all 4 physical RPi3 OP-TEE RSUs) |
 | `make hil-baseline3` | `HIL_IFACE=<nic>` *(required)*, `OTP=ascon\|poly1305`, `GUI=1`, `VERBOSE=1`, `CSV_PREFIX=<path>` | Runs standalone **Baseline 3** 5G NR RPi3 HIL (`HIL_RPi3_QuadRsu_Baseline3`: naive backhaul flooding to all $N-1$ RSUs on all 4 physical RPi3 OP-TEE RSUs) |
 | `make hil-baselines` | `HIL_IFACE=<nic>` *(required)*, `PI_IP=<ip>` *(required)*, `OTP=ascon\|poly1305`, `RUNS=1`, `BASELINES=baseline1,baseline2,baseline3,full` | Runs the sequential multi-baseline RPi3 5G NR HIL suite (`baseline1` → `baseline2` → `baseline3` → `full`), auto-restarting the 4 Pi RSUs per run and writing per-run outputs + `<suite>-comparison.csv` |
+| `make proverif` / `make verify-security` | — | Runs the 5-model ProVerif 2.05 formal symbolic security verification suite (33 security properties + 10 reachability checks) |
 | `make clean` | — | Removes build outputs, `*.sealed*` state files, and simulation result artifacts |
 
 ---

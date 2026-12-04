@@ -157,6 +157,10 @@ In **4-RSU HIL**, all 4 Manhattan Grid RSUs execute in isolated OP-TEE TA sessio
 3. **Run CrowNet 5G NR on the host PC** (`v2x-crownet:6.3.0` already sets `cap_net_raw+ep` on `opp_run_release` and launches with `--network=host --cap-add=NET_RAW`, while host SUMO 1.26.0 runs natively):
    ```bash
    make hil-quad HIL_IFACE=<host-nic> [OTP=ascon|poly1305] [GUI=1] [CSV_PREFIX=<path>] [VERBOSE=1]
+   # Sequential RPi3 HIL baseline suite (baseline1 -> baseline2 -> baseline3 -> full):
+   make hil-baselines HIL_IFACE=<host-nic> PI_IP=<pi-ip> [OTP=ascon|poly1305] [RUNS=1] [BASELINES=baseline1,baseline2,baseline3,full]
+   # Poor-network stress & CTRA delay-hiding RPi3 HIL comparison (baseline2_poornet -> poornet):
+   make hil-poornet HIL_IFACE=<host-nic> PI_IP=<pi-ip> [OTP=ascon|poly1305] [RUNS=1]
    # Standalone baseline HIL runs (pair each with ./rsu-quad-ssh.sh --pi-ip <pi-ip>):
    make hil-baseline1 HIL_IFACE=<host-nic> [OTP=ascon|poly1305] [GUI=1] [CSV_PREFIX=<path>] [VERBOSE=1]
    make hil-baseline2 HIL_IFACE=<host-nic> [OTP=ascon|poly1305] [GUI=1] [CSV_PREFIX=<path>] [VERBOSE=1]
@@ -216,6 +220,7 @@ At startup, neighboring RSUs exchange CA-signed certificates inside their TrustZ
 | `NR_5G_Baseline2` / `HIL_RPi3_QuadRsu_Baseline2` (+ `*_GUI`) | Baseline 2: Reactive Secrecy Forwarding (HOST_SIM or RPi3 HIL) | Sets `handoverMode = "reactive_secrecy_forwarding"` and `enableCtra = false`. Uses Secrecy Forwarding without ESA/Operator re-bootstrap (vehicle remains active on the serving RSU), but sends `Handover_Predict` → `Forwarding_Notice` reactively upon entering `handoverRadius = 160 m`, exposing the target RSU's TrustZone P-256 ECDH (`~900 ms` on RPi3) on the critical handover path. Run standalone via `make sim-baseline2` / `make hil-baseline2 HIL_IFACE=<host-nic>` (`artery-sim/run-hil-baseline2.sh`). |
 | `NR_5G_Baseline3` / `HIL_RPi3_QuadRsu_Baseline3` (+ `*_GUI`) | Baseline 3: Naive Backhaul Flooding (HOST_SIM or RPi3 HIL) | Sets `handoverMode = "flooding_secrecy_forwarding"` and `enableCtra = false`. Upon moving outward past the serving RSU's `handoverRadius = 160 m` without trajectory prediction, proactively floods `Handover_Predict` → `Forwarding_Notice` to all $N-1 = 3$ neighbor RSUs (`3×` handover backhaul notices, `2/3` wasted TrustZone P-256 ECDHs), then completes `Forwarding_Request` → `Forwarding_Granted` upon entering the next RSU. Run standalone via `make sim-baseline3` / `make hil-baseline3 HIL_IFACE=<host-nic>` (`artery-sim/run-hil-baseline3.sh`). |
 | Sequential Suite (`make hil-baselines`) | Automated 4-Stage RPi3 HIL Ablation (`baseline1` → `baseline2` → `baseline3` → `full`) | Orchestrated by [`artery-sim/run-hil-baselines.sh`](artery-sim/run-hil-baselines.sh): auto-restarts 4 fresh OP-TEE RSUs on `PI_IP` before each stage, exports all `.sca`/`.vec`/`.vci` + 3 CSVs per run, and writes a side-by-side `<suite>-comparison.csv` plus console comparison table. |
+| Poor-Network Stress (`NR_5G_PoorNet` / `HIL_RPi3_QuadRsu_PoorNet` vs. `*_Baseline2_PoorNet`) | Congested Backhaul (`400 ms`) + Degraded 5G NR (`14/20 dBm`, `8%` BLER, shadowing + fading) + `5%` OT Loss + `2%` Bit-Corruption | Run via `make sim-poornet` (`HOST_SIM`) or `make hil-poornet HIL_IFACE=<host-nic> PI_IP=<pi-ip>` (physical RPi3 HIL). Proves `3/3` reliable handovers, `100%` fail-closed TA rejection (`cloudRefused = 0`), and CTRA hiding both `400 ms` backhaul and `~900 ms` RPi3 TrustZone ECDH (`232–237 ms` clean pre-fetched vs. `2455–2462 ms` reactive). |
 
 ### Academic V2X Evaluation Metrics & CSV Exports
 

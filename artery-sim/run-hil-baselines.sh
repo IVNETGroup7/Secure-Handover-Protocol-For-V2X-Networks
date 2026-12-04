@@ -47,7 +47,7 @@ Options:
   --remote-app <path>       Remote gateway binary on the Pi (default: /root/app)
   --otp ascon|poly1305      OTP/MAC primitive for the whole suite (default: ascon)
   --baselines <list>        Comma-separated baseline order (default: baseline1,baseline2,baseline3,full)
-                            Supported: baseline1, baseline2, baseline3, full
+                            Supported: baseline1, baseline2, baseline3, full, baseline2_poornet, poornet
   --runs <N>                Repetitions per baseline (default: 1)
   --suite-prefix <path>     Custom result stem prefix (default: results/HIL_RPi3_Suite-<otp>-<timestamp>)
   --no-ssh                  Do not manage RPi3 over SSH (assumes RSUs are managed externally)
@@ -148,12 +148,14 @@ config_for_baseline() {
     local suffix=""
     [ "$USE_GUI" -eq 1 ] && suffix="_GUI"
     case "$b" in
-        baseline1) echo "HIL_RPi3_QuadRsu_Baseline1${suffix}" ;;
-        baseline2) echo "HIL_RPi3_QuadRsu_Baseline2${suffix}" ;;
-        baseline3) echo "HIL_RPi3_QuadRsu_Baseline3${suffix}" ;;
-        full)      echo "HIL_RPi3_QuadRsu${suffix}" ;;
+        baseline1)         echo "HIL_RPi3_QuadRsu_Baseline1${suffix}" ;;
+        baseline2)         echo "HIL_RPi3_QuadRsu_Baseline2${suffix}" ;;
+        baseline3)         echo "HIL_RPi3_QuadRsu_Baseline3${suffix}" ;;
+        full)              echo "HIL_RPi3_QuadRsu${suffix}" ;;
+        baseline2_poornet) echo "HIL_RPi3_QuadRsu_Baseline2_PoorNet${suffix}" ;;
+        poornet)           echo "HIL_RPi3_QuadRsu_PoorNet${suffix}" ;;
         *)
-            echo "error: unknown baseline '$b' (supported: baseline1, baseline2, baseline3, full)" >&2
+            echo "error: unknown baseline '$b' (supported: baseline1, baseline2, baseline3, full, baseline2_poornet, poornet)" >&2
             exit 2
             ;;
     esac
@@ -277,8 +279,10 @@ with open(out_path, "w", newline="") as f:
 
 key_metrics = [
     ("handover_mode", "Handover Mode", ""),
+    ("handovers_completed", "Handovers Completed", "count"),
     ("e2e_cloud_pdr_pct", "E2E Cloud PDR", "%"),
     ("marshal_refused", "TA Refused", "pkts"),
+    ("cloud_refused", "Cloud Refused", "pkts"),
     ("secure_data_sent", "Secure_Data Sent", "pkts"),
     ("cloud_stored", "Cloud Stored", "pkts"),
     ("protocol_control_overhead_pct", "Control Overhead", "%"),
@@ -287,6 +291,7 @@ key_metrics = [
     ("e2e_latency_mean_ms", "E2E Latency Mean", "ms"),
     ("e2e_latency_p95_ms", "E2E Latency p95", "ms"),
     ("rsu_ta_turnaround_mean_ms", "RSU TA Mean", "ms"),
+    ("prefetch_lead_time_mean_ms", "CTRA Lead Time Mean", "ms"),
     ("handover_latency_mean_ms", "Handover Delay Mean", "ms"),
     ("handover_latency_max_ms", "Handover Delay Max", "ms"),
     ("handover_interruption_time_mean_ms", "HIT Mean", "ms"),

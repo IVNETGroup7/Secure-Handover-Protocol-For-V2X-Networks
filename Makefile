@@ -8,7 +8,7 @@
 
 OTP ?= ascon
 
-.PHONY: all build run test vm vm-hil rpi3 sim sim-baseline1 sim-baseline2 sim-baseline3 hil-quad hil-baseline1 hil-baseline2 hil-baseline3 hil-baselines proverif verify-security clean help
+.PHONY: all build run test vm vm-hil rpi3 sim sim-baseline1 sim-baseline2 sim-baseline3 sim-poornet hil-quad hil-baseline1 hil-baseline2 hil-baseline3 hil-baselines hil-poornet proverif verify-security clean help
 
 all: build
 
@@ -39,6 +39,10 @@ sim-baseline2:
 sim-baseline3:
 	./artery-sim/run-sim.sh --rebuild --config $(if $(GUI),NR_5G_Baseline3_GUI,NR_5G_Baseline3) --otp "$(OTP)" $(if $(GUI),--gui) $(if $(CSV_PREFIX),--csv-prefix "$(CSV_PREFIX)") $(if $(VERBOSE),--verbose)
 
+sim-poornet:
+	./artery-sim/run-sim.sh --rebuild --config $(if $(GUI),NR_5G_PoorNet_GUI,NR_5G_PoorNet) --otp "$(OTP)" $(if $(GUI),--gui) $(if $(CSV_PREFIX),--csv-prefix "$(CSV_PREFIX)") $(if $(VERBOSE),--verbose)
+	./artery-sim/run-sim.sh --config NR_5G_Baseline2_PoorNet --otp "$(OTP)" $(if $(VERBOSE),--verbose)
+
 hil-quad:
 	@test -n "$(HIL_IFACE)" || { echo "error: pass HIL_IFACE=<host_nic> (e.g. make hil-quad HIL_IFACE=enp3s0)" >&2; exit 2; }
 	./artery-sim/run-hil-quad.sh --rebuild --iface "$(HIL_IFACE)" --otp "$(OTP)" $(if $(GUI),--gui) $(if $(CSV_PREFIX),--csv-prefix "$(CSV_PREFIX)") $(if $(VERBOSE),--verbose)
@@ -60,6 +64,11 @@ hil-baselines:
 	@test -n "$(PI_IP)" || { echo "error: pass PI_IP=<pi_ip> HIL_IFACE=<host_nic>" >&2; exit 2; }
 	./artery-sim/run-hil-baselines.sh --rebuild --iface "$(HIL_IFACE)" --pi-ip "$(PI_IP)" --otp "$(OTP)" $(if $(BASELINES),--baselines "$(BASELINES)") $(if $(RUNS),--runs "$(RUNS)") $(if $(GUI),--gui) $(if $(CSV_PREFIX),--suite-prefix "$(CSV_PREFIX)") $(if $(VERBOSE),--verbose)
 
+hil-poornet:
+	@test -n "$(HIL_IFACE)" || { echo "error: pass HIL_IFACE=<host_nic> PI_IP=<pi_ip>" >&2; exit 2; }
+	@test -n "$(PI_IP)" || { echo "error: pass PI_IP=<pi_ip> HIL_IFACE=<host_nic>" >&2; exit 2; }
+	./artery-sim/run-hil-baselines.sh --rebuild --iface "$(HIL_IFACE)" --pi-ip "$(PI_IP)" --otp "$(OTP)" --baselines baseline2_poornet,poornet $(if $(RUNS),--runs "$(RUNS)") $(if $(GUI),--gui) --suite-prefix "$(if $(CSV_PREFIX),$(CSV_PREFIX),results/HIL_RPi3_PoorNet-$(OTP)-$$(date +%Y%m%d-%H%M%S))" $(if $(VERBOSE),--verbose)
+
 proverif verify-security:
 	./security/proverif/run-proverif.sh
 
@@ -79,10 +88,12 @@ help:
 	@echo "  make sim-baseline1 [OTP=ascon|poly1305] [GUI=1] [CSV_PREFIX=<path>]  Run Baseline 1 (full re-bootstrap) 5G NR simulation"
 	@echo "  make sim-baseline2 [OTP=ascon|poly1305] [GUI=1] [CSV_PREFIX=<path>]  Run Baseline 2 (reactive Secrecy Forwarding) 5G NR simulation"
 	@echo "  make sim-baseline3 [OTP=ascon|poly1305] [GUI=1] [CSV_PREFIX=<path>]  Run Baseline 3 (naive backhaul flooding) 5G NR simulation"
+	@echo "  make sim-poornet [OTP=ascon|poly1305] [GUI=1] [CSV_PREFIX=<path>]    Run Poor-Network CTRA Delay-Hiding 5G NR simulation (Full vs. Baseline 2)"
 	@echo "  make hil-quad HIL_IFACE=<nic> [OTP=...] [GUI=1] [VERBOSE=1] [CSV_PREFIX=<path>]  Run 5G NR HIL_RPi3_QuadRsu + export CSVs"
 	@echo "  make hil-baseline1 HIL_IFACE=<nic> [OTP=...] [GUI=1] [CSV_PREFIX=<path>]  Run standalone Baseline 1 5G NR RPi3 HIL"
 	@echo "  make hil-baseline2 HIL_IFACE=<nic> [OTP=...] [GUI=1] [CSV_PREFIX=<path>]  Run standalone Baseline 2 5G NR RPi3 HIL"
 	@echo "  make hil-baseline3 HIL_IFACE=<nic> [OTP=...] [GUI=1] [CSV_PREFIX=<path>]  Run standalone Baseline 3 5G NR RPi3 HIL"
 	@echo "  make hil-baselines HIL_IFACE=<nic> PI_IP=<ip> [OTP=...] [RUNS=1] [BASELINES=baseline1,baseline2,baseline3,full]  Run sequential RPi3 HIL baseline suite"
+	@echo "  make hil-poornet HIL_IFACE=<nic> PI_IP=<ip> [OTP=...] [RUNS=1]            Run Poor-Network CTRA Delay-Hiding RPi3 HIL test (baseline2_poornet vs. poornet)"
 	@echo "  make proverif / make verify-security      Run ProVerif formal symbolic security verification suite (5 models)"
 	@echo "  make clean                                Clean build artifacts, sealed state files, and simulation results"

@@ -34,6 +34,8 @@ simple VehicleTeeService like IApp
         double predictRadius @unit(m) = default(80m);       // max trajectory-to-RSU distance to trigger pre-fetch
         double handoverRadius @unit(m) = default(160m);     // distance to pre-fetched RSU to execute Forwarding_Request
         double clockOffset @unit(s) = default(0s);      // initial error of the vehicle clock (PTP corrects it)
+        double radioDropRate = default(0.0);            // post-bootstrap OT wireless frame drop probability (0.0 = lossless)
+        double radioCorruptRate = default(0.0);         // post-bootstrap Secure_Data 1-bit payload corruption probability (0.0 = clean)
         string backhaulModule = default("backhaulBroker");
         string middlewareModule = default("^.middleware");
 

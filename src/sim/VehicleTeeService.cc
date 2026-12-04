@@ -61,6 +61,8 @@ void VehicleTeeService::initialize(int stage)
         mPredictionStep = par("predictionStep").doubleValue();
         mPredictRadius = par("predictRadius").doubleValue();
         mHandoverRadius = par("handoverRadius").doubleValue();
+        mRadioDropRate = par("radioDropRate").doubleValue();
+        mRadioCorruptRate = par("radioCorruptRate").doubleValue();
 
         mBootstrapDelaySignal = registerSignal("bootstrapDelay");
         mHandoverDelaySignal = registerSignal("handoverE2EDelayMs");
@@ -338,8 +340,10 @@ void VehicleTeeService::startBootstrap()
     const VehicleTraits& traits = mAgent->session().traits();
     mBroker->requestActivation(firstRsu, now, now + kActivationWindow, traits.uuid, traits.firmwareHash);
 
-    // Allow Phase A backhaul delivery (20 ms sim / HIL Ethernet) before Phase B starts over 5G NR
-    scheduleAt(omnetpp::simTime() + omnetpp::simtime_t(100, omnetpp::SIMTIME_MS), mBootstrapLaunchTimer);
+    // Allow Phase A backhaul delivery (Operator -> ESA -> RSU = 2 * backhaul latency) before Phase B starts over 5G NR
+    const double bhSec = backhaulLatencySec();
+    const double phaseADelaySec = (bhSec <= 0.025) ? 0.1 : (2.0 * bhSec + 0.15);
+    scheduleAt(omnetpp::simTime() + omnetpp::SimTime(phaseADelaySec), mBootstrapLaunchTimer);
 }
 
 void VehicleTeeService::launchOtBootstrap()
@@ -406,10 +410,12 @@ void VehicleTeeService::sendReactiveForwardingRequest()
         mAgent->handover().resendPrediction();
     }
     mAgent->handover().requestForwarding();
-    // 1400 ms retry cadence: strictly exceeds the target RSU's reactive ECDH (~900 ms on RPi3)
+    // Retry cadence: strictly exceeds backhaul latency + target RSU reactive ECDH (~900 ms on RPi3)
     // plus saveState() (~220 ms) + RTT, ensuring a retry never overwrites mPending->slot while
     // an earlier accepted Forwarding_Request's Forwarding_Granted is still in flight.
-    scheduleAt(omnetpp::simTime() + omnetpp::simtime_t(1400, omnetpp::SIMTIME_MS), mReactiveForwardTimer);
+    const double bhSec = backhaulLatencySec();
+    const int retryMs = (bhSec <= 0.025) ? 1400 : (static_cast<int>(bhSec * 1000.0) + 1400);
+    scheduleAt(omnetpp::simTime() + omnetpp::simtime_t(retryMs, omnetpp::SIMTIME_MS), mReactiveForwardTimer);
 }
 
 void VehicleTeeService::sendSecureData()
@@ -533,7 +539,9 @@ void VehicleTeeService::checkHandover()
         const simtime_t now = SimTime::now();
         const VehicleTraits& traits = mAgent->session().traits();
         mBroker->requestActivation(mRebootstrapTarget, now, now + kActivationWindow, traits.uuid, traits.firmwareHash);
-        scheduleAt(omnetpp::simTime() + omnetpp::simtime_t(100, omnetpp::SIMTIME_MS), mRebootstrapLaunchTimer);
+        const double bhSec = backhaulLatencySec();
+        const double phaseADelaySec = (bhSec <= 0.025) ? 0.1 : (2.0 * bhSec + 0.15);
+        scheduleAt(omnetpp::simTime() + omnetpp::SimTime(phaseADelaySec), mRebootstrapLaunchTimer);
         return;
     }
 
@@ -565,8 +573,10 @@ void VehicleTeeService::checkHandover()
         EV_INFO << mName << ": [Baseline 2 Reactive Secrecy Fwd] entering " << target
                 << " zone (dist=" << distM << " m) -> reactive Handover_Predict + Forwarding_Request\n";
         mAgent->handover().requestPrediction(target);
-        // Allow 40 ms for Handover_Predict -> RSU_i TA -> Forwarding_Notice backhaul delivery to target RSU
-        scheduleAt(omnetpp::simTime() + omnetpp::simtime_t(40, omnetpp::SIMTIME_MS), mReactiveForwardTimer);
+        // Allow Handover_Predict -> RSU_i TA -> Forwarding_Notice backhaul delivery to target RSU
+        const double bhSec = backhaulLatencySec();
+        const int initialWaitMs = (bhSec <= 0.025) ? 40 : (static_cast<int>(bhSec * 1000.0) + 40);
+        scheduleAt(omnetpp::simTime() + omnetpp::simtime_t(initialWaitMs, omnetpp::SIMTIME_MS), mReactiveForwardTimer);
         return;
     }
 
@@ -611,6 +621,7 @@ void VehicleTeeService::checkHandover()
         mHandoverFromRsu = current;
         const double distM = mPredictor.distanceToRsu(target);
         mRequestSentAt = omnetpp::simTime();
+        mLastRetryAt = mRequestSentAt;
         if (mBroker) {
             mBroker->recordHandoverRequest(mRequestSentAt.dbl(), mHandoverFromRsu, target, distM);
         }
@@ -620,11 +631,18 @@ void VehicleTeeService::checkHandover()
         return;
     }
 
-    // Retry Forwarding_Request (and re-send encrypted Handover_Predict in case of 5G NR handover loss)
-    if (mAgent->handover().inFlight() && (omnetpp::simTime() - mRequestSentAt).dbl() >= 2.5) {
-        mRequestSentAt = omnetpp::simTime();
-        mAgent->handover().resendPrediction();
-        mAgent->handover().requestForwarding();
+    // Retry Forwarding_Request (and re-send encrypted Handover_Predict if initial pre-fetch was lost)
+    // Keep mRequestSentAt unchanged so handoverE2EDelayMs accurately captures total delay including retries.
+    if (mAgent->handover().inFlight()) {
+        const double sinceLastRetry = (omnetpp::simTime() - mLastRetryAt).dbl();
+        const double sinceInitialReq = (omnetpp::simTime() - mRequestSentAt).dbl();
+        if (sinceLastRetry >= 1.2) {
+            mLastRetryAt = omnetpp::simTime();
+            if (sinceInitialReq >= 2.5) {
+                mAgent->handover().resendPrediction();
+            }
+            mAgent->handover().requestForwarding();
+        }
         return;
     }
 
@@ -648,6 +666,7 @@ void VehicleTeeService::checkHandover()
                 << ") m (dist=" << distM << " m), Forwarding_Request to pre-fetched "
                 << target << "\n";
         mRequestSentAt = omnetpp::simTime();
+        mLastRetryAt = mRequestSentAt;
         if (mBroker) {
             mBroker->recordHandoverRequest(mRequestSentAt.dbl(), mHandoverFromRsu, target, distM);
         }
@@ -726,14 +745,37 @@ inet::L3Address VehicleTeeService::resolveRsuAddress(const std::string& rsuName)
     return addr;
 }
 
+double VehicleTeeService::backhaulLatencySec() const
+{
+    if (mBroker && mBroker->hasPar("latency")) {
+        return mBroker->par("latency").doubleValue();
+    }
+    return 0.02;
+}
+
 void VehicleTeeService::sendRadio(const ProtocolMsg& msg)
 {
     const inet::L3Address destAddr = resolveRsuAddress(msg.getDestination());
-    const Bytes wire = serialize(msg);
-    if (mBroker) {
-        mBroker->recordVehicleTx(static_cast<MessageType>(msg.getType()), wire.size(), mLastNrServingCellId);
+    ProtocolMsg out = msg;
+    if (mReady) {
+        if (mRadioDropRate > 0.0 && dblrand() < mRadioDropRate) {
+            ++mRadioDropped;
+            return;
+        }
+        if (mRadioCorruptRate > 0.0 && out.getType() == Secure_Data && dblrand() < mRadioCorruptRate) {
+            Bytes payload = out.getPayloadBytes();
+            if (!payload.empty()) {
+                payload.back() ^= 0x01;
+                out.setPayloadBytes(payload);
+                ++mRadioCorrupted;
+            }
+        }
     }
-    auto* pkt = new inet::Packet(messageTypeName(msg.getType()));
+    const Bytes wire = serialize(out);
+    if (mBroker) {
+        mBroker->recordVehicleTx(static_cast<MessageType>(out.getType()), wire.size(), mLastNrServingCellId);
+    }
+    auto* pkt = new inet::Packet(messageTypeName(out.getType()));
     pkt->insertAtBack(inet::makeShared<inet::BytesChunk>(wire));
     mSocket.sendTo(pkt, destAddr, mDestPort);
 }
@@ -753,6 +795,8 @@ void VehicleTeeService::finish()
     recordScalar("handovers", mHandovers);
     recordScalar("nrRadioHandovers", mNrRadioHandovers);
     recordScalar("nrServingCellId", mLastNrServingCellId);
+    recordScalar("radioDropped", mRadioDropped);
+    recordScalar("radioCorrupted", mRadioCorrupted);
     for (const auto& [rsu, sent] : mSentTo) {
         recordScalar(("secureDataSentTo " + rsu).c_str(), sent);
     }

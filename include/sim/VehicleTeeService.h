@@ -63,6 +63,7 @@ class VehicleTeeService : public omnetpp::cSimpleModule, public inet::UdpSocket:
         void checkPrediction();     // CTRA trajectory prediction -> single-RSU Handover_Predict pre-fetch
         void checkHandover();       // executes pre-fetched Forwarding_Request once inside target RSU zone
         void sendRadio(const ProtocolMsg&);
+        double backhaulLatencySec() const;
         inet::L3Address resolveRsuAddress(const std::string& rsuName);
         double positionX() const;
 
@@ -86,6 +87,8 @@ class VehicleTeeService : public omnetpp::cSimpleModule, public inet::UdpSocket:
         double mPredictionStep = 0.1;
         double mPredictRadius = 80.0;
         double mHandoverRadius = 160.0;
+        double mRadioDropRate = 0.0;
+        double mRadioCorruptRate = 0.0;
         bool mReady = false;
         bool mRebootstrapping = false;
         bool mReactiveInFlight = false;
@@ -108,6 +111,7 @@ class VehicleTeeService : public omnetpp::cSimpleModule, public inet::UdpSocket:
         omnetpp::simtime_t mFloodSentAt;
         omnetpp::simtime_t mPrefetchReadyAt;
         omnetpp::simtime_t mRequestSentAt;
+        omnetpp::simtime_t mLastRetryAt;
 
         // statistics (results/*.sca, *.vec)
         long mSecureDataSent = 0;
@@ -115,6 +119,8 @@ class VehicleTeeService : public omnetpp::cSimpleModule, public inet::UdpSocket:
         long mPrefetchesCompleted = 0;
         long mHandovers = 0;
         long mNrRadioHandovers = 0;
+        long mRadioDropped = 0;
+        long mRadioCorrupted = 0;
         std::map<std::string, long> mSentTo;                // RSU -> Secure_Data sent to it
         omnetpp::simsignal_t mBootstrapDelaySignal;
         omnetpp::simsignal_t mHandoverDelaySignal;

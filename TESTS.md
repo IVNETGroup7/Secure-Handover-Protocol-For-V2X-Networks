@@ -41,6 +41,11 @@ For a concise overview and quick-start commands, see [README.md](README.md).
    - [8.2 Model-by-Model Verification Breakdown (`01`–`05`)](#82-model-by-model-verification-breakdown-0105)
    - [8.3 Formal Audit Findings Surfaced by ProVerif](#83-formal-audit-findings-surfaced-by-proverif)
    - [8.4 Running the Suite & Verified Terminal Output](#84-running-the-suite--verified-terminal-output)
+9. [Suite 6: Poor-Network Stress & CTRA Delay-Hiding Test (`make sim-poornet` / `make hil-poornet`)](#9-suite-6-poor-network-stress--ctra-delay-hiding-test-make-sim-poornet--make-hil-poornet)
+   - [9.1 Objective](#91-objective)
+   - [9.2 Poor-Network Profile (`artery-sim/scenario/omnetpp.ini`)](#92-poor-network-profile-artery-simscenarioomnetppini)
+   - [9.3 How to Run](#93-how-to-run)
+   - [9.4 Verified Results (`OTP=ascon`)](#94-verified-results-otpascon)
 
 ---
 
@@ -55,6 +60,7 @@ For a concise overview and quick-start commands, see [README.md](README.md).
 | **Baseline 2 Standalone 5G NR HIL** | `./rsu-quad-ssh.sh --pi-ip <ip> [--otp ...]` + `make hil-baseline2 HIL_IFACE=<nic> [OTP=...] [GUI=1]` (or `make sim-baseline2` for `HOST_SIM`) | [`artery-sim/run-hil-baseline2.sh`](artery-sim/run-hil-baseline2.sh), [`omnetpp.ini`](artery-sim/scenario/omnetpp.ini), [`HandoverClient.cpp`](src/protocol/HandoverClient.cpp), [`VehicleTeeService.cc`](src/sim/VehicleTeeService.cc) | Same CrowNet 5G NR + RPi3 OP-TEE stack with `handoverMode = "reactive_secrecy_forwarding"`, `enableCtra = false` | Same as 4-RSU RPi3 5G NR HIL | Target RSU executes reactive TrustZone P-256 ECDH on the critical handover path | Ablation baseline with Secrecy Forwarding ON and CTRA pre-fetch OFF: measures HIT elimination vs. Baseline 1 while exposing reactive target RSU ECDH handover delay. |
 | **Baseline 3 Standalone 5G NR HIL** | `./rsu-quad-ssh.sh --pi-ip <ip> [--otp ...]` + `make hil-baseline3 HIL_IFACE=<nic> [OTP=...] [GUI=1]` (or `make sim-baseline3` for `HOST_SIM`) | [`artery-sim/run-hil-baseline3.sh`](artery-sim/run-hil-baseline3.sh), [`omnetpp.ini`](artery-sim/scenario/omnetpp.ini), [`HandoverClient.cpp`](src/protocol/HandoverClient.cpp), [`VehicleTeeService.cc`](src/sim/VehicleTeeService.cc) | Same CrowNet 5G NR + RPi3 OP-TEE stack with `handoverMode = "flooding_secrecy_forwarding"`, `enableCtra = false` | Same as 4-RSU RPi3 5G NR HIL | All $N-1 = 3$ neighbor RSUs execute proactive TrustZone P-256 ECDH per flood (`2/3` wasted) | Ablation baseline with naive proactive backhaul flooding and CTRA OFF: isolates CTRA's `66.7%` backhaul notice and neighbor TrustZone ECDH savings at equal handover latency. |
 | **Sequential Multi-Baseline 5G NR HIL Suite** | `make hil-baselines HIL_IFACE=<nic> PI_IP=<ip> [OTP=...] [RUNS=1] [BASELINES=baseline1,baseline2,baseline3,full]` | [`artery-sim/run-hil-baselines.sh`](artery-sim/run-hil-baselines.sh), [`omnetpp.ini`](artery-sim/scenario/omnetpp.ini) | Same CrowNet 5G NR + RPi3 OP-TEE stack + SSH RPi3 orchestration + Python comparison aggregator | Passwordless SSH to `root@<ip>` + Ethernet `<nic>` | Fresh 4-RSU OP-TEE TrustZone sessions auto-restarted per baseline/run | Sequentially executes `baseline1` → `baseline2` → `baseline3` → `full`, saving full `.sca`/`.vec`/`.vci` + 3 CSVs per run plus a side-by-side `<suite>-comparison.csv` and console comparison table. |
+| **Poor-Network Stress & CTRA Delay-Hiding Test** | `make hil-poornet HIL_IFACE=<nic> PI_IP=<ip> [OTP=ascon\|poly1305] [RUNS=1]` (or `make sim-poornet` for `HOST_SIM`) | [`omnetpp.ini`](artery-sim/scenario/omnetpp.ini), [`artery-sim/run-hil-baselines.sh`](artery-sim/run-hil-baselines.sh), [`VehicleTeeService.cc`](src/sim/VehicleTeeService.cc), [`VehicleTeeService.ned`](src/sim/VehicleTeeService.ned) | CrowNet 5G NR + RPi3 OP-TEE (`HIL_RPi3_QuadRsu_PoorNet` vs. `HIL_RPi3_QuadRsu_Baseline2_PoorNet`) with `400 ms` backhaul, `14/20 dBm` TX, `8%` BLER, shadowing/fading, `5%` OT loss, `2%` bit-corruption | Same as Sequential Multi-Baseline HIL Suite (or Docker only for `make sim-poornet`) | Physical RPi3 OP-TEE TAs execute TrustZone ECDH (`~900 ms`) & reject 100% of bit-corrupted OT frames (`marshalRefused`) | Proves `3/3` reliable handovers under poor network, `100%` fail-closed TA rejection (`cloudRefused = 0`), automatic retry recovery on dropped `Forwarding_Request`, and CTRA hiding **both** `400 ms` congested backhaul and `~900 ms` RPi3 TrustZone ECDH (`232–237 ms` clean pre-fetched vs. `2455–2462 ms` reactive). |
 | **VM Self-Test (`optee-arm64-vm`)** | `./setup-vm.sh [--recreate]` + `make vm [OTP=ascon\|poly1305]` | [`setup-vm.sh`](setup-vm.sh), [`rsu-optee-gateway/vm-make.sh`](rsu-optee-gateway/vm-make.sh) | libvirt/KVM Ubuntu 24.04 VM, `optee_os` `vexpress-qemu_armv8a` DevKit, `optee_client` | KVM/libvirt on host PC, `rsync`, `ssh`, internet during provisioning | Same `./app` build/self-test flow inside `optee-arm64-vm` | Reproducible VM sandbox with ARM64 cross-compilers, OP-TEE DevKit, and `libteec` in `/opt/optee`. |
 | **VM Bridged 4-RSU HIL** | `make vm-hil [OTP=ascon\|poly1305]` + `make hil-quad HIL_IFACE=virbr0 [OTP=...] [GUI=1]` | [`Makefile`](Makefile), [`rsu-optee-gateway/vm-make.sh`](rsu-optee-gateway/vm-make.sh), [`rsu-optee-gateway/Makefile`](rsu-optee-gateway/Makefile), [`rsu_node.cpp`](src/gateway/rsu_node.cpp) | libvirt `virbr0` bridge, 4 `./app rsu` daemons inside VM, Artery `HIL_RPi3_QuadRsu` on host | Provisioned `optee-arm64-vm`, `cap_net_raw=ep` on `opp_run_release`, `virbr0` active | 4 concurrent `rsu[0]`..`rsu[3]` daemon processes inside VM | Mirrors the 4-RSU Manhattan Grid RPi3 HIL setup over the KVM bridge (`virbr0`) without physical RPi3 hardware. |
 | **Formal Symbolic Verification (ProVerif)** | `make proverif` (or `make verify-security` / `./security/proverif/run-proverif.sh`) | [`security/proverif/`](security/proverif) (`01`–`05` `.pv` models + [`run-proverif.sh`](security/proverif/run-proverif.sh)) | ProVerif 2.05 (typed applied $\pi$-calculus, Horn-clause resolution, DH equational theory, `phase 0`/`1` compromise) | `proverif` in `PATH` or `nix-shell -p proverif` (~70 s for all 5 models) | RSU Normal World (REE) modeled as **public Dolev-Yao channel**; only OP-TEE TA holds keys & decrypts | Formally proves **33 security properties** (+ 10 non-vacuity reachability checks): secrecy of 16 keys/identities/payloads, injective & correspondence mutual authentication across Bootstrap, OT→IT Marshaling, and Secrecy Forwarding, post-handover & pre-handover isolation under total RSU compromise, and Perfect Forward Secrecy (PFS). |
@@ -558,3 +564,57 @@ make proverif          # or: make verify-security
   PROVERIF SUITE PASSED: 33 security properties PROVEN, 10 reachability checks confirmed
 ==============================================================================
 ```
+
+---
+
+## 9. Suite 6: Poor-Network Stress & CTRA Delay-Hiding Test (`make sim-poornet` / `make hil-poornet`)
+
+### 9.1 Objective
+
+Proves on both `HOST_SIM` and the **live 4-RSU physical Raspberry Pi 3 OP-TEE HIL** testbed that under severely degraded network conditions:
+
+1. **Handover Reliability / Liveness**: The Full Protocol (`secrecy_forwarding` + CTRA) completes **`3 / 3 (100%)`** handovers across the Manhattan Grid even with a `20×` congested backhaul, degraded 5G NR radio channel, and `5%` OT wireless frame drops (recovering automatically if `Forwarding_Request` is lost).
+2. **Backhaul & TrustZone ECDH Delay Hiding via CTRA**: Side-by-side comparison against Baseline 2 (`reactive_secrecy_forwarding`, no CTRA) under the exact same poor-network profile proves that CTRA's `2900 ms` pre-fetch lead time hides **both** the `400 ms` congested IT backhaul **and** the `~900 ms` physical Raspberry Pi 3 TrustZone P-256 ECDH off the critical handover path.
+3. **Fail-Closed TrustZone Integrity**: `2%` OT bit-corruption injected into post-bootstrap `Secure_Data` payloads (`VehicleTeeService::radioCorruptRate = 0.02`) is `100%` detected and rejected inside physical OP-TEE TrustZone (`marshalRefused == radioCorrupted`, `cloudRefused = 0`).
+
+### 9.2 Poor-Network Profile (`artery-sim/scenario/omnetpp.ini`)
+
+| Parameter | Nominal (`NR_5G` / `HIL_RPi3_QuadRsu`) | Poor-Network (`*_PoorNet`) | Effect |
+|---|---|---|---|
+| `*.backhaulBroker.latency` | `20 ms` | **`400 ms`** (`20×`) | Congested IT backhaul for `Activation_Request/Token` & `Forwarding_Notice` |
+| `**.ueTxPower` / `**.eNodeBTxPower` | `26 dBm` / `30 dBm` | **`14 dBm` / `20 dBm`** | Reduced 5G NR link budget |
+| `**.targetBler` | `0.01` (`1%`) | **`0.08` (`8%`)** | Aggressive 5G NR HARQ retransmissions |
+| `**.shadowing` / `**.fading` | `false` / `false` | **`true` / `true`** | Urban multipath fading & 5G NR X2 ping-pong handovers |
+| `*.node[*].app[0].radioDropRate` | `0.0` | **`0.05` (`5%`)** | Post-bootstrap OT wireless frame loss (`Secure_Data`, `Handover_Predict`, `Forwarding_Request`) |
+| `*.node[*].app[0].radioCorruptRate` | `0.0` | **`0.02` (`2%`)** | 1-bit payload corruption in `Secure_Data` forwarded to RPi3 OP-TEE TA |
+
+### 9.3 How to Run
+
+```bash
+# HOST_SIM quick comparison (NR_5G_PoorNet vs. NR_5G_Baseline2_PoorNet):
+make sim-poornet [OTP=ascon|poly1305]
+
+# Live physical Raspberry Pi 3 HIL comparison (baseline2_poornet -> poornet):
+make hil-poornet HIL_IFACE=<host-nic> PI_IP=<pi-ip> [OTP=ascon|poly1305] [RUNS=1]
+```
+
+### 9.4 Verified Results (`OTP=ascon`)
+
+#### A. Live Physical Raspberry Pi 3 HIL (`HIL_RPi3_QuadRsu_Baseline2_PoorNet` vs. `HIL_RPi3_QuadRsu_PoorNet`)
+
+| Metric | `baseline2_poornet` (Reactive, no CTRA) | `poornet` (Full Protocol + CTRA) | What it Proves |
+|---|---|---|---|
+| Handovers Completed | `3 / 3 (100%)` | **`3 / 3 (100%)`** | Reliable completion under 400 ms backhaul + 5% OT loss + fading |
+| CTRA Pre-Fetch Lead Time | `0.00 ms` (disabled) | **`2900.00 ms`** (`100%` accuracy) | Pre-fetches `~2.9 s` ahead of RSU boundary |
+| Handover #1 (`rsu[0] → rsu[1]`) | `2458.00 ms` | **`1480.00 ms`** *(1 dropped req + 1.2 s retry)* | Recovers cleanly from dropped `Forwarding_Request` without re-doing ECDH |
+| Handover #2 (`rsu[1] → rsu[2]`) | `2455.00 ms` | **`237.00 ms`** (`10.4×` faster) | Hides **both** `400 ms` backhaul & `~900 ms` RPi3 TrustZone ECDH |
+| Handover #3 (`rsu[2] → rsu[3]`) | `2462.00 ms` | **`232.00 ms`** (`10.6×` faster) | Hides **both** `400 ms` backhaul & `~900 ms` RPi3 TrustZone ECDH |
+| Handover Delay (mean / max) | `2458.33 ms` / `2462.00 ms` | **`649.67 ms` / `1480.00 ms`** (`3.78×` faster mean) | Even with a wireless drop, CTRA stays `~1.0 s` faster than Baseline 2's best case |
+| Handover Interruption Time (HIT) | `155.67 ms` mean / `196.00 ms` max | **`98.67 ms` mean / `100.00 ms` max** | Zero missed 10 Hz telemetry frames during handover |
+| Corrupted Frames Rejected in TA | `marshalRefused = 22`, `cloudRefused = 0` | **`marshalRefused = 14`, `cloudRefused = 0`** | `100%` fail-closed TrustZone rejection; `0%` false acceptance to Cloud |
+| Backhaul Reduction | `0.00%` | **`66.67%`** | Only 1 target RSU notified per handover |
+
+#### B. `HOST_SIM` Comparison (`NR_5G_Baseline2_PoorNet` vs. `NR_5G_PoorNet`)
+
+- **`NR_5G_PoorNet` (Full Protocol + CTRA)**: `3 / 3` handovers, **`14.00 ms` mean** (`min=12.00 ms`, `max=18.00 ms`), `2900 ms` CTRA lead time, `marshalRefused = 20`, `cloudRefused = 0`, `7` 5G NR X2 radio handovers.
+- **`NR_5G_Baseline2_PoorNet` (Reactive, no CTRA)**: `3 / 3` handovers, **`450.50 ms` mean** (`min=449.50 ms`, `max=452.50 ms`, **`32.2×` slower**), `marshalRefused = 22`, `cloudRefused = 0`, `5` 5G NR X2 radio handovers.

@@ -1,0 +1,244 @@
+(* ============================================================================
+ * Model 06: 3-Vehicle V2V Group Security & Impostor Resistance (ProVerif 2.05)
+ *
+ * Models 2 legitimate vehicles (V1, V2) + 1 unauthorized impostor vehicle (V3):
+ *   - V1 and V2 are authorized out-of-band by the Operator (c_op_esa),
+ *     bootstrap on RSU1 to obtain segment group key K_G1, exchange V2V_Data
+ *     under K_G1, hand over to RSU2 via Secrecy Forwarding to obtain rotated
+ *     K_G2, and exchange V2V_Data under K_G2.
+ *   - Impostor V3 has its own (UUID_imp, fw_imp) and ECDH keys, has NO Operator
+ *     Activation_Request, and its keys/messages are fully controlled by the
+ *     Dolev-Yao adversary on the public wireless/backhaul channels.
+ *
+ * Verified Properties:
+ *   1. V2V Confidentiality before & after handover (impostor cannot decrypt)
+ *   2. V2V Integrity / Anti-Spoofing (V2 only accepts V2V from legitimate V1)
+ *   3. Impostor Activation Rejection (RSU1 never activates impostor V3)
+ *   4. Non-vacuity Reachability (V1 <-> V2 V2V succeeds on both RSU1 and RSU2)
+ * ============================================================================ *)
+
+free c_radio: channel.
+free c_backhaul: channel.
+free c_op_esa: channel [private].
+
+type id.
+type scalar.
+type point.
+type key.
+type skey.
+type pkey.
+type cert.
+type purpose.
+type slot.
+
+free id_rsu1, id_rsu2, id_esa: id.
+free m_otp: bitstring.
+
+const TAG_AUTH_REQ: purpose.
+const TAG_AUTH_GRANTED: purpose.
+const TAG_HANDOVER_PREDICT: purpose.
+const TAG_TAU: purpose.
+const TAG_KT: purpose.
+const TAG_FWD_REQ: purpose.
+const TAG_FWD_GRANTED: purpose.
+
+const MSG_ACT_TOKEN, MSG_ECDH_REQ, MSG_ECDH_RESP: bitstring.
+const MSG_AUTH_REQ, MSG_AUTH_GRANTED: bitstring.
+const MSG_HO_PREDICT, MSG_FWD_NOTICE, MSG_FWD_REQ, MSG_FWD_GRANTED: bitstring.
+const MSG_V2V_1, MSG_V2V_2: bitstring.
+
+fun dh_pub(scalar): point.
+fun dh(scalar, point): point.
+equation forall a: scalar, b: scalar;
+    dh(a, dh_pub(b)) = dh(b, dh_pub(a)).
+
+fun pk_ca(skey): pkey.
+fun sign_cert(skey, id, point): cert.
+reduc forall sk: skey, who: id, y: point;
+    verify_cert(pk_ca(sk), sign_cert(sk, who, y)) = (who, y).
+
+fun aead_enc(key, bitstring): bitstring.
+reduc forall k: key, m: bitstring;
+    aead_dec(k, aead_enc(k, m)) = m.
+
+fun det_aes(key, bitstring): bitstring.
+reduc forall k: key, m: bitstring;
+    det_aes_dec(k, det_aes(k, m)) = m.
+
+fun sha256(bitstring): key.
+fun kdf_kdg(point): key.
+fun kdf_esa(point, point, point): key.
+fun kdf_rsu(point, point, point): key.
+fun kdf_kt32(bitstring, key): key.
+fun bit2key(bitstring): key [typeConverter].
+fun key2bit(key): bitstring [typeConverter].
+fun pt2bit(point): bitstring [typeConverter].
+fun id2bit(id): bitstring [typeConverter].
+fun otp_mac(key, purpose, bitstring, slot, bitstring): bitstring.
+
+free t0, t1, t2: slot.
+free sec_uuid1, sec_fw1: bitstring [private].
+free sec_uuid2, sec_fw2: bitstring [private].
+free sec_v2v_rsu1: bitstring [private].
+free sec_v2v_rsu2: bitstring [private].
+free imp_uuid, imp_fw: bitstring. (* Public impostor traits: adversary controls V3 *)
+
+event V1SendsV2v1(bitstring).
+event V2AcceptsV2v1(bitstring).
+event V1SendsV2v2(bitstring).
+event V2AcceptsV2v2(bitstring).
+event ImpostorActivated(bitstring).
+event OperatorAuthorizesImpostor(bitstring).
+
+(* Security Queries *)
+query attacker(sec_v2v_rsu1).
+query attacker(sec_v2v_rsu2).
+query m: bitstring; event(V2AcceptsV2v1(m)) ==> event(V1SendsV2v1(m)).
+query m: bitstring; event(V2AcceptsV2v2(m)) ==> event(V1SendsV2v2(m)).
+query a: bitstring; event(ImpostorActivated(a)) ==> event(OperatorAuthorizesImpostor(a)).
+
+(* Reachability Sanity Checks (expected FALSE = reachable) *)
+query m: bitstring; event(V2AcceptsV2v1(m)).
+query m: bitstring; event(V2AcceptsV2v2(m)).
+
+let LegitVehicle(
+    my_uuid: bitstring, my_fw: bitstring,
+    y_rsu1: point, y_rsu2: point, y_esa: point,
+    is_sender: bool
+) =
+    let id_d = sha256((my_uuid, my_fw)) in
+    let auth_d = det_aes(id_d, key2bit(id_d)) in
+    let expected_auth_eg = det_aes(id_d, pt2bit(y_esa)) in
+
+    new x_v: scalar;
+    let y_v = dh_pub(x_v) in
+    out(c_radio, (MSG_ECDH_REQ, y_v));
+    in(c_radio, (=MSG_ECDH_RESP, y_g1: point));
+    let k_dg1 = kdf_kdg(dh(x_v, y_g1)) in
+    let otp_req = otp_mac(k_dg1, TAG_AUTH_REQ, auth_d, t1, m_otp) in
+    out(c_radio, (MSG_AUTH_REQ, otp_req));
+
+    in(c_radio, (=MSG_AUTH_GRANTED, enc_ag: bitstring));
+    let (=MSG_AUTH_GRANTED, otp_ag: bitstring, k_g1: key, =y_esa, auth_eg: bitstring) = aead_dec(k_dg1, enc_ag) in
+    if otp_ag = otp_mac(k_dg1, TAG_AUTH_GRANTED, auth_d, t1, (key2bit(k_g1), pt2bit(y_esa), auth_eg)) then
+    if auth_eg = expected_auth_eg then
+
+    (* V2V Phase 1 on RSU1 under K_G1 *)
+    (
+        if is_sender then
+            event V1SendsV2v1(sec_v2v_rsu1);
+            out(c_radio, (MSG_V2V_1, aead_enc(k_g1, sec_v2v_rsu1)))
+        else
+            in(c_radio, (=MSG_V2V_1, ct1: bitstring));
+            let m1 = aead_dec(k_g1, ct1) in
+            event V2AcceptsV2v1(m1)
+    )
+    |
+    (* Secrecy Forwarding Handover -> RSU2 (K_G2) + V2V Phase 2 *)
+    (
+        let otp_pred = otp_mac(k_dg1, TAG_HANDOVER_PREDICT, auth_d, t1, id2bit(id_rsu2)) in
+        out(c_radio, (MSG_HO_PREDICT, aead_enc(k_dg1, (auth_d, id_rsu2, otp_pred))));
+        let tau = otp_mac(k_dg1, TAG_TAU, key2bit(k_dg1), t1, m_otp) in
+        let k_dh = kdf_kdg(dh(x_v, y_rsu2)) in
+        let kt = otp_mac(k_dh, TAG_KT, key2bit(k_dh), t1, tau) in
+        let kt32 = kdf_kt32(kt, k_dh) in
+        let auth_ho = sha256(tau) in
+        let otp_fr = otp_mac(kt32, TAG_FWD_REQ, key2bit(auth_ho), t2, key2bit(auth_ho)) in
+        out(c_radio, (MSG_FWD_REQ, auth_ho, otp_fr));
+        in(c_radio, (=MSG_FWD_GRANTED, enc_fg: bitstring));
+        let (=MSG_FWD_GRANTED, auth_p: key, k_g2: key, otp_fg: bitstring) = aead_dec(bit2key(kt), enc_fg) in
+        if auth_p = sha256((kt, auth_ho)) then
+        if otp_fg = otp_mac(kt32, TAG_FWD_GRANTED, key2bit(auth_p), t2, (key2bit(auth_p), key2bit(k_g2))) then
+        if is_sender then
+            event V1SendsV2v2(sec_v2v_rsu2);
+            out(c_radio, (MSG_V2V_2, aead_enc(k_g2, sec_v2v_rsu2)))
+        else
+            in(c_radio, (=MSG_V2V_2, ct2: bitstring));
+            let m2 = aead_dec(k_g2, ct2) in
+            event V2AcceptsV2v2(m2)
+    ).
+
+let OperatorAndEsa(x_esa: scalar, cert_rsu1: cert, pk_ca_pub: pkey) =
+    in(c_op_esa, (v_uuid: bitstring, v_fw: bitstring));
+    let (=id_rsu1, y_rsu1: point) = verify_cert(pk_ca_pub, cert_rsu1) in
+    let k_esa = kdf_esa(dh(x_esa, y_rsu1), y_rsu1, dh_pub(x_esa)) in
+    let id_d = sha256((v_uuid, v_fw)) in
+    let auth_d = det_aes(id_d, key2bit(id_d)) in
+    let auth_eg = det_aes(id_d, pt2bit(dh_pub(x_esa))) in
+    out(c_backhaul, (MSG_ACT_TOKEN, aead_enc(k_esa, (t0, auth_d, auth_eg)))).
+
+let Rsu1Ta(x_rsu1: scalar, cert_esa: cert, cert_rsu2: cert, pk_ca_pub: pkey, k_g1: key) =
+    let (=id_esa, y_esa: point) = verify_cert(pk_ca_pub, cert_esa) in
+    let (=id_rsu2, y_rsu2: point) = verify_cert(pk_ca_pub, cert_rsu2) in
+    let k_esa = kdf_esa(dh(x_rsu1, y_esa), dh_pub(x_rsu1), y_esa) in
+    let k_rsu12 = kdf_rsu(dh(x_rsu1, y_rsu2), dh_pub(x_rsu1), y_rsu2) in
+
+    !(
+        in(c_backhaul, (=MSG_ACT_TOKEN, enc_tok: bitstring));
+        let (=t0, auth_d: bitstring, auth_eg: bitstring) = aead_dec(k_esa, enc_tok) in
+        in(c_radio, (=MSG_ECDH_REQ, y_v: point));
+        new x_g1: scalar;
+        let y_g1 = dh_pub(x_g1) in
+        out(c_radio, (MSG_ECDH_RESP, y_g1));
+        let k_dg1 = kdf_kdg(dh(x_g1, y_v)) in
+        in(c_radio, (=MSG_AUTH_REQ, otp_req: bitstring));
+        if otp_req = otp_mac(k_dg1, TAG_AUTH_REQ, auth_d, t1, m_otp) then
+        (
+            let imp_id_d = sha256((imp_uuid, imp_fw)) in
+            if auth_d = det_aes(imp_id_d, key2bit(imp_id_d)) then
+                event ImpostorActivated(auth_d)
+        )
+        |
+        (
+            let otp_ag = otp_mac(k_dg1, TAG_AUTH_GRANTED, auth_d, t1, (key2bit(k_g1), pt2bit(y_esa), auth_eg)) in
+            out(c_radio, (MSG_AUTH_GRANTED, aead_enc(k_dg1, (MSG_AUTH_GRANTED, otp_ag, k_g1, y_esa, auth_eg))));
+            in(c_radio, (=MSG_HO_PREDICT, enc_pred: bitstring));
+            let (=auth_d, =id_rsu2, otp_pred: bitstring) = aead_dec(k_dg1, enc_pred) in
+            if otp_pred = otp_mac(k_dg1, TAG_HANDOVER_PREDICT, auth_d, t1, id2bit(id_rsu2)) then
+            let tau = otp_mac(k_dg1, TAG_TAU, key2bit(k_dg1), t1, m_otp) in
+            out(c_backhaul, (MSG_FWD_NOTICE, aead_enc(k_rsu12, (y_v, tau, auth_d))))
+        )
+    ).
+
+let Rsu2Ta(x_rsu2: scalar, cert_rsu1: cert, pk_ca_pub: pkey, k_g2: key) =
+    let (=id_rsu1, y_rsu1: point) = verify_cert(pk_ca_pub, cert_rsu1) in
+    let k_rsu12 = kdf_rsu(dh(x_rsu2, y_rsu1), y_rsu1, dh_pub(x_rsu2)) in
+    !(
+        in(c_backhaul, (=MSG_FWD_NOTICE, enc_fn: bitstring));
+        let (y_v: point, tau: bitstring, auth_d: bitstring) = aead_dec(k_rsu12, enc_fn) in
+        let k_dh = kdf_kdg(dh(x_rsu2, y_v)) in
+        let kt = otp_mac(k_dh, TAG_KT, key2bit(k_dh), t1, tau) in
+        let kt32 = kdf_kt32(kt, k_dh) in
+        let auth_ho = sha256(tau) in
+        let auth_p = sha256((kt, auth_ho)) in
+        in(c_radio, (=MSG_FWD_REQ, =auth_ho, otp_fr: bitstring));
+        if otp_fr = otp_mac(kt32, TAG_FWD_REQ, key2bit(auth_ho), t2, key2bit(auth_ho)) then
+        let otp_fg = otp_mac(kt32, TAG_FWD_GRANTED, key2bit(auth_p), t2, (key2bit(auth_p), key2bit(k_g2))) in
+        out(c_radio, (MSG_FWD_GRANTED, aead_enc(bit2key(kt), (MSG_FWD_GRANTED, auth_p, k_g2, otp_fg))))
+    ).
+
+process
+    new sk_ca: skey;
+    let pk_ca_pub = pk_ca(sk_ca) in
+    new x_esa: scalar;
+    new x_rsu1: scalar;
+    new x_rsu2: scalar;
+    new k_g1: key;
+    new k_g2: key;
+
+    let cert_esa = sign_cert(sk_ca, id_esa, dh_pub(x_esa)) in
+    let cert_rsu1 = sign_cert(sk_ca, id_rsu1, dh_pub(x_rsu1)) in
+    let cert_rsu2 = sign_cert(sk_ca, id_rsu2, dh_pub(x_rsu2)) in
+
+    out(c_backhaul, (pk_ca_pub, cert_esa, cert_rsu1, cert_rsu2));
+
+    (
+        (* Operator authorizes ONLY V1 and V2, never impostor V3 *)
+        out(c_op_esa, (sec_uuid1, sec_fw1))
+        | out(c_op_esa, (sec_uuid2, sec_fw2))
+        | !OperatorAndEsa(x_esa, cert_rsu1, pk_ca_pub)
+        | Rsu1Ta(x_rsu1, cert_esa, cert_rsu2, pk_ca_pub, k_g1)
+        | Rsu2Ta(x_rsu2, cert_rsu1, pk_ca_pub, k_g2)
+        | LegitVehicle(sec_uuid1, sec_fw1, dh_pub(x_rsu1), dh_pub(x_rsu2), dh_pub(x_esa), true)
+        | LegitVehicle(sec_uuid2, sec_fw2, dh_pub(x_rsu1), dh_pub(x_rsu2), dh_pub(x_esa), false)
+    )

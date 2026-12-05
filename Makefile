@@ -8,7 +8,7 @@
 
 OTP ?= ascon
 
-.PHONY: all build run test vm vm-hil rpi3 sim sim-baseline1 sim-baseline2 sim-baseline3 sim-poornet hil-quad hil-baseline1 hil-baseline2 hil-baseline3 hil-baselines hil-poornet proverif verify-security clean help
+.PHONY: all build run test vm vm-hil rpi3 sim sim-baseline1 sim-baseline2 sim-baseline3 sim-poornet hil-quad hil-baseline1 hil-baseline2 hil-baseline3 hil-baselines hil-poornet plot proverif verify-security clean help
 
 all: build
 
@@ -69,6 +69,10 @@ hil-poornet:
 	@test -n "$(PI_IP)" || { echo "error: pass PI_IP=<pi_ip> HIL_IFACE=<host_nic>" >&2; exit 2; }
 	./artery-sim/run-hil-baselines.sh --rebuild --iface "$(HIL_IFACE)" --pi-ip "$(PI_IP)" --otp "$(OTP)" --baselines baseline2_poornet,poornet $(if $(RUNS),--runs "$(RUNS)") $(if $(GUI),--gui) --suite-prefix "$(if $(CSV_PREFIX),$(CSV_PREFIX),results/HIL_RPi3_PoorNet-$(OTP)-$$(date +%Y%m%d-%H%M%S))" $(if $(VERBOSE),--verbose)
 
+plot:
+	@test -n "$(FILE)" || { echo "error: pass FILE=<result.csv> from artery-sim/scenario/results/ (e.g. make plot FILE=HIL_RPi3_Suite-...-comparison.csv [OUT=out.png] [FORMAT=png|pdf|svg] [QUIET=1])" >&2; exit 2; }
+	python3 ./scripts/plot/plot_results.py "$(FILE)" $(if $(OUT),--out "$(OUT)") $(if $(FORMAT),--format "$(FORMAT)") $(if $(QUIET),--quiet)
+
 proverif verify-security:
 	./security/proverif/run-proverif.sh
 
@@ -95,5 +99,6 @@ help:
 	@echo "  make hil-baseline3 HIL_IFACE=<nic> [OTP=...] [GUI=1] [CSV_PREFIX=<path>]  Run standalone Baseline 3 5G NR RPi3 HIL"
 	@echo "  make hil-baselines HIL_IFACE=<nic> PI_IP=<ip> [OTP=...] [RUNS=1] [BASELINES=baseline1,baseline2,baseline3,full]  Run sequential RPi3 HIL baseline suite"
 	@echo "  make hil-poornet HIL_IFACE=<nic> PI_IP=<ip> [OTP=...] [RUNS=1]            Run Poor-Network CTRA Delay-Hiding RPi3 HIL test (baseline2_poornet vs. poornet)"
-	@echo "  make proverif / make verify-security      Run ProVerif formal symbolic security verification suite (5 models)"
+	@echo "  make plot FILE=<filename.csv> [OUT=<path>] [FORMAT=png|pdf|svg] [QUIET=1]  Plot any CSV in artery-sim/scenario/results/ as a table"
+	@echo "  make proverif / make verify-security      Run ProVerif formal symbolic security verification suite (6 models)"
 	@echo "  make clean                                Clean build artifacts, sealed state files, and simulation results"

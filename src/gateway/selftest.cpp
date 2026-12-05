@@ -1,5 +1,6 @@
 #include "modes.h"
 #include "BootstrapPayload.h"
+#include "CryptoMetrics.h"
 #include "ExternalSecurityAgent.h"
 #include "HumanOperator.h"
 #include "Link.h"
@@ -28,6 +29,10 @@
 
 namespace
 {
+
+OnlineLatencyStat gAuthLatStat;
+OnlineLatencyStat gGroupKeyLatStat;
+OnlineLatencyStat gV2vLatStat;
 
 // In-memory links: OT wireless radio vs IT backhaul (Operator <-> ESA <-> RSU)
 enum class Link { Radio, It };
@@ -179,6 +184,8 @@ Outcome bootstrapViaOperator(const std::string& vehicleName, unsigned seed, Pack
         }
         const auto esaKde = esa.deviceKey(outcome.result.authD);
         outcome.kdeMatchesEsa = esaKde.has_value() && *esaKde == outcome.result.kDe;
+        gAuthLatStat.addMs(outcome.result.authLatencyMs);
+        gGroupKeyLatStat.addMs(outcome.result.groupKeyLatencyMs);
     }
 
     op.setConfirmationCallback(nullptr);
@@ -389,7 +396,11 @@ bool secrecyForwarding(PacketManager& rsu0, PacketManager& rsu1, const Bytes& kG
 
     std::optional<BootstrapResult> ready;
     std::optional<HandoverResult> handedOver;
-    vehicle.handover().setHandoverCallback([&](const HandoverResult& r) { handedOver = r; });
+    vehicle.handover().setHandoverCallback([&](const HandoverResult& r) {
+        handedOver = r;
+        gAuthLatStat.addMs(r.authLatencyMs);
+        gGroupKeyLatStat.addMs(r.groupKeyLatencyMs);
+    });
 
     // Phase A: Operator authorizes node[5] on rsu[0] in IT
     const simtime_t t0 = SimTime::now();
@@ -398,7 +409,11 @@ bool secrecyForwarding(PacketManager& rsu0, PacketManager& rsu1, const Bytes& kG
     run();
 
     // Phase B & C: node[5] bootstraps on rsu[0]
-    vehicle.bootstrap().start([&](const BootstrapResult& r) { ready = r; });
+    vehicle.bootstrap().start([&](const BootstrapResult& r) {
+        ready = r;
+        gAuthLatStat.addMs(r.authLatencyMs);
+        gGroupKeyLatStat.addMs(r.groupKeyLatencyMs);
+    });
     run();
     if (result("4h. node[5] bootstraps with rsu[0]", ready && ready->rsu == rsu0.name()
         && vehicle.session().currentRsu() == rsu0.name()
@@ -669,6 +684,298 @@ bool securityAndHilChecks(const CertificateAuthority& ca, PacketManager& rsu0, c
     return ok;
 }
 
+bool threeVehicleV2vAndImpostor(PacketManager& rsu0, PacketManager& rsu1, const Bytes& kG1,
+    ExternalSecurityAgent& esa, HumanOperator& op, const Bytes& cyG0, const CloudIdentity& cloud)
+{
+    bool ok = true;
+    auto checkItem = [&](const char* name, bool passed, const std::string& detail) {
+        std::printf("  %-38s %s   %s\n", name, detail.c_str(), passed ? "ok" : "UNEXPECTED");
+        ok &= passed;
+    };
+
+    std::deque<Frame> bus;
+    std::vector<std::pair<std::string, Bytes>> toCloud;
+
+    // 3 vehicles: 2 legitimate (legit[0], legit[1]) + 1 unauthorized impostor (impostor[2])
+    auto makeCfg = [&](const char* name, unsigned seed, double offset) {
+        VehicleAgent::Config cfg;
+        cfg.name = name;
+        cfg.targetRsu = rsu0.name();
+        cfg.seed = seed;
+        cfg.clockOffset = offset;
+        cfg.autoStart = false;
+        return cfg;
+    };
+    VehicleAgent legit0(makeCfg("legit[0]", 101, 0.05));
+    VehicleAgent legit1(makeCfg("legit[1]", 102, -0.05));
+    VehicleAgent impostor2(makeCfg("impostor[2]", 103, 0.0));
+    const Bytes impostorFakeKg = randomBytes(kGroupKeySize);
+    const Bytes impostorFakeKdg = randomBytes(32);
+
+    size_t v2vDeliveredRsu0 = 0;
+    size_t v2vDeliveredRsu1 = 0;
+    size_t impostorEavesdropBlocked = 0;
+    size_t impostorSpoofRejected = 0;
+    size_t impostorV2vAccepted = 0;
+    std::map<uint32_t, Bytes> sentV2vPayloads;
+
+    auto onV2vReceive = [&](VehicleAgent& receiver, const ProtocolMsg& msg, bool onRsu1Phase) {
+        if (!receiver.session().isActivated()) {
+            return;
+        }
+        const auto opened = openV2vData(getPayload(msg), receiver.session().groupKey());
+        if (msg.getSender() == impostor2.session().name()) {
+            if (opened) {
+                ++impostorV2vAccepted;
+            } else {
+                ++impostorSpoofRejected;
+            }
+            return;
+        }
+        if (opened) {
+            const auto it = sentV2vPayloads.find(opened->metadata);
+            if (it != sentV2vPayloads.end() && it->second == opened->value) {
+                if (onRsu1Phase) {
+                    ++v2vDeliveredRsu1;
+                } else {
+                    ++v2vDeliveredRsu0;
+                }
+            }
+        }
+    };
+
+    bool rsu1Phase = false;
+    auto pushRadio = [&](const ProtocolMsg& msg) { bus.push_back({ Link::Radio, serialize(msg) }); };
+    legit0.setTransport(pushRadio);
+    legit1.setTransport(pushRadio);
+    impostor2.setTransport(pushRadio);
+
+    PacketManager::Transport links0;
+    links0.radio = pushRadio;
+    links0.https = [&](const ProtocolMsg& msg) { bus.push_back({ Link::It, serialize(msg) }); };
+    links0.cloud = [&](ItPacket p) { toCloud.emplace_back(rsu0.name(), std::move(p.bytes)); };
+    rsu0.setTransport(links0);
+
+    PacketManager::Transport links1;
+    links1.radio = pushRadio;
+    links1.https = [&](const ProtocolMsg& msg) { bus.push_back({ Link::It, serialize(msg) }); };
+    links1.cloud = [&](ItPacket p) { toCloud.emplace_back(rsu1.name(), std::move(p.bytes)); };
+    rsu1.setTransport(links1);
+
+    op.setTransport([&](const ProtocolMsg& msg) { bus.push_back({ Link::It, serialize(msg) }); });
+    esa.setTransport([&](const ProtocolMsg& msg) { bus.push_back({ Link::It, serialize(msg) }); });
+
+    auto drain = [&] {
+        while (!bus.empty()) {
+            Frame f = std::move(bus.front());
+            bus.pop_front();
+            const ProtocolMsg msg = deserialize(f.bytes);
+            if (f.link == Link::Radio) {
+                if (msg.getType() == V2V_Data) {
+                    // Wireless V2V broadcast medium: impostor intercepts every frame; target peer processes it
+                    if (msg.getSender() != impostor2.session().name()) {
+                        if (!openV2vData(getPayload(msg), impostorFakeKg)) {
+                            ++impostorEavesdropBlocked;
+                        }
+                    }
+                    if (msg.getDestination() == legit0.session().name()) {
+                        onV2vReceive(legit0, msg, rsu1Phase);
+                    } else if (msg.getDestination() == legit1.session().name()) {
+                        onV2vReceive(legit1, msg, rsu1Phase);
+                    }
+                } else {
+                    legit0.indicate(msg);
+                    legit1.indicate(msg);
+                    impostor2.indicate(msg);
+                    rsu0.onRadio(msg);
+                    rsu1.onRadio(msg);
+                }
+            } else {
+                op.handleMessage(msg);
+                esa.handleMessage(msg);
+                rsu0.onHttps(msg);
+                rsu1.onHttps(msg);
+            }
+        }
+    };
+
+    // 8a. Bootstrap 2 legitimate vehicles + 1 unauthorized impostor on rsu[0]
+    const simtime_t t0 = SimTime::now();
+    op.requestActivation(cyG0, t0, t0 + kActivationWindow,
+        legit0.session().traits().uuid, legit0.session().traits().firmwareHash);
+    op.requestActivation(cyG0, t0, t0 + kActivationWindow,
+        legit1.session().traits().uuid, legit1.session().traits().firmwareHash);
+    // Note: impostor2 has NO Operator Activation_Request!
+    drain();
+
+    std::optional<BootstrapResult> b0, b1, bImp;
+    const int ignoredBeforeImp = rsu0.ignored();
+    legit0.bootstrap().start([&](const BootstrapResult& r) {
+        b0 = r;
+        gAuthLatStat.addMs(r.authLatencyMs);
+        gGroupKeyLatStat.addMs(r.groupKeyLatencyMs);
+    });
+    drain();
+    legit1.bootstrap().start([&](const BootstrapResult& r) {
+        b1 = r;
+        gAuthLatStat.addMs(r.authLatencyMs);
+        gGroupKeyLatStat.addMs(r.groupKeyLatencyMs);
+    });
+    drain();
+    impostor2.bootstrap().start([&](const BootstrapResult& r) { bImp = r; });
+    drain();
+
+    const bool boot3Ok = b0.has_value() && b1.has_value() && !bImp.has_value()
+        && legit0.session().isActivated() && legit1.session().isActivated()
+        && !impostor2.session().isActivated() && impostor2.session().groupKey().empty()
+        && legit0.session().groupKey() == legit1.session().groupKey()
+        && op.isConfirmed(legit0.session().traits().uuid)
+        && op.isConfirmed(legit1.session().traits().uuid)
+        && !op.isConfirmed(impostor2.session().traits().uuid)
+        && (rsu0.ignored() == ignoredBeforeImp + 1);
+    checkItem("8a. 2 legit + 1 impostor bootstrap", boot3Ok,
+        boot3Ok ? "legit[0..1] share K_G0; impostor[2] Auth_Request rejected by TA" : "FAILED");
+
+    // 8b. Bidirectional V2V encrypted group communication on rsu[0] (10 frames)
+    uint32_t v2vSeq = 1;
+    auto sendLegitV2v = [&](VehicleAgent& sender, VehicleAgent& receiver) {
+        const auto start = std::chrono::steady_clock::now();
+        SmartData d;
+        d.location = 100 + v2vSeq;
+        d.timing = static_cast<uint64_t>(sender.session().localClock().ns());
+        d.metadata = v2vSeq;
+        d.value = randomBytes(64);
+        d.authD = sender.session().traits().authD;
+        sentV2vPayloads[v2vSeq] = d.value;
+        const Bytes cipher = sealV2vData(d, sender.session().groupKey());
+        sender.session().send(V2V_Data, receiver.session().name(), 0, 0, sender.session().currentRsu(), cipher);
+        drain();
+        const double us = std::chrono::duration<double, std::micro>(
+            std::chrono::steady_clock::now() - start).count();
+        gV2vLatStat.addUs(us);
+        ++v2vSeq;
+    };
+    for (int i = 0; i < 5; ++i) {
+        sendLegitV2v(legit0, legit1);
+        sendLegitV2v(legit1, legit0);
+    }
+    checkItem("8b. V2V group exchange on rsu[0]", v2vDeliveredRsu0 == 10,
+        v2vDeliveredRsu0 == 10 ? "10/10 AES-128-GCM(K_G0) V2V frames verified (legit[0] <-> legit[1])" : "FAILED");
+
+    // 8c. Impostor V2V eavesdrop + V2V injection + forged Secure_Data to RSU TA
+    auto sendImpostorV2v = [&](const std::string& targetName) {
+        SmartData forged;
+        forged.location = 999;
+        forged.timing = static_cast<uint64_t>(SimTime::now().ns());
+        forged.metadata = 999;
+        forged.value = randomBytes(64);
+        forged.authD = impostor2.session().traits().authD;
+        const Bytes badCipher = sealV2vData(forged, impostorFakeKg);
+        impostor2.session().send(V2V_Data, targetName, 0, 0, rsu0.name(), badCipher);
+        drain();
+    };
+    for (int i = 0; i < 3; ++i) {
+        sendImpostorV2v(legit0.session().name());
+        sendImpostorV2v(legit1.session().name());
+    }
+    const size_t cloudBeforeImp = toCloud.size();
+    const int rsu0IgnoredBeforeData = rsu0.ignored();
+    SmartData forgedOt;
+    forgedOt.location = 666;
+    forgedOt.timing = static_cast<uint64_t>(SimTime::now().ns());
+    forgedOt.metadata = 1;
+    forgedOt.value = randomBytes(64);
+    forgedOt.authD = impostor2.session().traits().authD;
+    const DataMessage forgedSealed = sealSmartData(forgedOt, impostorFakeKg, impostorFakeKdg, SimTime::now().ns());
+    SecureDataPayload forgedPkt{ Secure_Data, forgedSealed.sealedData, forgedSealed.authD, forgedSealed.otp };
+    impostor2.session().send(Secure_Data, rsu0.name(), 0, 0, "", pack(forgedPkt));
+    drain();
+    const bool impBlockedRsu0 = (impostorEavesdropBlocked == 10)
+        && (impostorSpoofRejected == 6)
+        && (impostorV2vAccepted == 0)
+        && (toCloud.size() == cloudBeforeImp)
+        && (rsu0.ignored() == rsu0IgnoredBeforeData + 1);
+    checkItem("8c. Impostor eavesdrop & spoof blocked", impBlockedRsu0,
+        impBlockedRsu0 ? "10/10 eavesdrops failed, 6/6 V2V spoofs & OT Secure_Data rejected" : "FAILED");
+
+    // 8d. Secrecy Forwarding handover of legit[0] -> cross-segment isolation -> legit[1] handover + impostor blocked
+    std::optional<HandoverResult> ho0, ho1;
+    legit0.handover().setHandoverCallback([&](const HandoverResult& r) {
+        ho0 = r;
+        gAuthLatStat.addMs(r.authLatencyMs);
+        gGroupKeyLatStat.addMs(r.groupKeyLatencyMs);
+    });
+    legit1.handover().setHandoverCallback([&](const HandoverResult& r) {
+        ho1 = r;
+        gAuthLatStat.addMs(r.authLatencyMs);
+        gGroupKeyLatStat.addMs(r.groupKeyLatencyMs);
+    });
+
+    legit0.handover().requestPrediction(rsu1.name());
+    drain();
+    legit0.handover().requestForwarding();
+    drain();
+
+    // Cross-segment check: legit[0] now holds K_G1 on rsu[1] while legit[1] still holds K_G0 on rsu[0]
+    SmartData crossSegData;
+    crossSegData.value = randomBytes(32);
+    crossSegData.authD = legit0.session().traits().authD;
+    const Bytes crossCipher = sealV2vData(crossSegData, legit0.session().groupKey());
+    const bool crossSegmentIsolated = !openV2vData(crossCipher, legit1.session().groupKey()).has_value();
+
+    // Now legit[1] also hands over to rsu[1], while impostor[2] sends a forged Forwarding_Request to rsu[1]
+    legit1.handover().requestPrediction(rsu1.name());
+    drain();
+    legit1.handover().requestForwarding();
+    drain();
+
+    const int rsu1IgnoredBeforeImp = rsu1.ignored();
+    ForwardingRequestPayload impFwd{ Forwarding_Request, sha256(impostorFakeKg), Block{} };
+    impostor2.session().send(Forwarding_Request, rsu1.name(), 0, 0, "", pack(impFwd));
+    drain();
+
+    const bool ho3Ok = ho0.has_value() && ho1.has_value()
+        && crossSegmentIsolated
+        && legit0.session().currentRsu() == rsu1.name()
+        && legit1.session().currentRsu() == rsu1.name()
+        && legit0.session().groupKey() == kG1
+        && legit1.session().groupKey() == kG1
+        && (rsu1.ignored() == rsu1IgnoredBeforeImp + 1);
+    checkItem("8d. 2-legit handover & segment isolation", ho3Ok,
+        ho3Ok ? "K_G0 != K_G1 isolated; legit[0..1] rotated to K_G1; impostor handover refused" : "FAILED");
+
+    // 8e. Post-handover V2V on rsu[1] under rotated K_G1 + impostor blocked
+    rsu1Phase = true;
+    for (int i = 0; i < 5; ++i) {
+        sendLegitV2v(legit0, legit1);
+        sendLegitV2v(legit1, legit0);
+    }
+    sendImpostorV2v(legit0.session().name());
+    sendImpostorV2v(legit1.session().name());
+
+    const size_t cloudBeforeFinal = toCloud.size();
+    const SmartData d0Final = legit0.data().send(randomBytes(48), 501, 1);
+    const SmartData d1Final = legit1.data().send(randomBytes(48), 502, 1);
+    drain();
+    const bool cloudOpenedOk = (toCloud.size() == cloudBeforeFinal + 2)
+        && openAsCloud(cloud, toCloud[cloudBeforeFinal].second) == expectedJson(d0Final)
+        && openAsCloud(cloud, toCloud[cloudBeforeFinal + 1].second) == expectedJson(d1Final);
+
+    const bool postHoV2vOk = (v2vDeliveredRsu1 == 10)
+        && (impostorEavesdropBlocked == 20)
+        && (impostorSpoofRejected == 8)
+        && (impostorV2vAccepted == 0)
+        && cloudOpenedOk;
+    checkItem("8e. Post-handover V2V & Cloud on rsu[1]", postHoV2vOk,
+        postHoV2vOk ? "10/10 V2V under K_G1 + 2/2 Cloud marshaled; impostor 0% accepted" : "FAILED");
+
+    rsu0.setTransport({});
+    rsu1.setTransport({});
+    esa.setTransport(nullptr);
+    op.setTransport(nullptr);
+    return ok;
+}
+
 void title(const char* text)
 {
     std::printf("\n=== %s ===\n", text);
@@ -679,10 +986,16 @@ void title(const char* text)
 
 int runSelfTest(TeeSession& tee, const std::string& storageId)
 {
+    CryptoMetrics::instance().reset();
+    gAuthLatStat.reset();
+    gGroupKeyLatStat.reset();
+    gV2vLatStat.reset();
+
     bool ok = true;
     bool marshaling = false;
     bool forwarding = false;
     bool securityHil = false;
+    bool threeVehicles = false;
     Outcome normal, tampered, late, stranger, early;
     try {
         // Root CA issues X.509 certificates for ESA, Cloud, and every RSU Gateway
@@ -748,6 +1061,9 @@ int runSelfTest(TeeSession& tee, const std::string& storageId)
 
         title("7. Reboot/DoS protection, CA PKI & HIL 4-RSU checks");
         securityHil = securityAndHilChecks(ca, gateway, cyG0, esa, op, cloud, normal, late, storageId);
+
+        title("8. 3-Vehicle V2V Group Communication & Impostor Resistance (2 Legitimate + 1 Impostor)");
+        threeVehicles = threeVehicleV2vAndImpostor(gateway, target, kG1, esa, op, cyG0, cloud);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());
         ok = false;
@@ -770,6 +1086,33 @@ int runSelfTest(TeeSession& tee, const std::string& storageId)
     std::printf("  %-38s Reboot/DoS, CA PKI, Operator-only, HIL & SecFwd   %s\n",
         "7. security & HIL checks (7a-7e)", securityHil ? "ok" : "FAILED");
     ok &= securityHil;
+    std::printf("  %-38s 2 Legit + 1 Impostor, V2V K_G & Handover (8a-8e)  %s\n",
+        "8. 3-vehicle V2V & impostor (8a-8e)", threeVehicles ? "ok" : "FAILED");
+    ok &= threeVehicles;
+
+    const LatencySummary authSum = gAuthLatStat.summary();
+    const LatencySummary gkSum = gGroupKeyLatStat.summary();
+    const LatencySummary v2vSum = gV2vLatStat.summary();
+    const LatencySummary ecdhSum = CryptoMetrics::instance().ecdh();
+    const LatencySummary otpSum = CryptoMetrics::instance().otp();
+    const LatencySummary aesEncSum = CryptoMetrics::instance().aesEncrypt();
+    const LatencySummary aesDecSum = CryptoMetrics::instance().aesDecrypt();
+
+    std::printf("\nlatency & cryptographic metrics (mean / std / min / max):\n");
+    std::printf("  %-28s n=%-5zu mean=%8.3f ms  std=%8.3f ms  min=%8.3f ms  max=%8.3f ms\n",
+        "Authentication Latency", authSum.count, authSum.meanMs(), authSum.stdMs(), authSum.minMs(), authSum.maxMs());
+    std::printf("  %-28s n=%-5zu mean=%8.3f ms  std=%8.3f ms  min=%8.3f ms  max=%8.3f ms\n",
+        "Group Key Latency", gkSum.count, gkSum.meanMs(), gkSum.stdMs(), gkSum.minMs(), gkSum.maxMs());
+    std::printf("  %-28s n=%-5zu mean=%8.3f us  std=%8.3f us  min=%8.3f us  max=%8.3f us\n",
+        "V2V Latency", v2vSum.count, v2vSum.meanUs, v2vSum.stdUs, v2vSum.minUs, v2vSum.maxUs);
+    std::printf("  %-28s n=%-5zu mean=%8.3f us  std=%8.3f us  min=%8.3f us  max=%8.3f us\n",
+        "ECDH Latency", ecdhSum.count, ecdhSum.meanUs, ecdhSum.stdUs, ecdhSum.minUs, ecdhSum.maxUs);
+    std::printf("  %-28s n=%-5zu mean=%8.3f us  std=%8.3f us  min=%8.3f us  max=%8.3f us\n",
+        "OTP Latency", otpSum.count, otpSum.meanUs, otpSum.stdUs, otpSum.minUs, otpSum.maxUs);
+    std::printf("  %-28s n=%-5zu mean=%8.3f us  std=%8.3f us  min=%8.3f us  max=%8.3f us\n",
+        "AES Encrypt Latency", aesEncSum.count, aesEncSum.meanUs, aesEncSum.stdUs, aesEncSum.minUs, aesEncSum.maxUs);
+    std::printf("  %-28s n=%-5zu mean=%8.3f us  std=%8.3f us  min=%8.3f us  max=%8.3f us\n",
+        "AES Decrypt Latency", aesDecSum.count, aesDecSum.meanUs, aesDecSum.stdUs, aesDecSum.minUs, aesDecSum.maxUs);
 
     std::printf("%s\n", ok ? "gateway OK" : "gateway FAILED");
     return ok ? 0 : 1;

@@ -1,4 +1,7 @@
 #include "gateway_session.h"
+#ifndef __OPTEE_TA__
+#include "CryptoMetrics.h"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -206,6 +209,9 @@ void GatewayTaSession::check(bool ok, const std::string& text)
 Block GatewayTaSession::computeMac(const Bytes& key32, OtpPurpose purpose, const Block& nonce, const Bytes& msg) const
 {
     if (mOtpAlgo == OtpAlgo::Ascon) {
+#ifndef __OPTEE_TA__
+        ScopedCryptoTimer timer(&CryptoMetrics::recordOtpUs);
+#endif
         const ScopedAsconKey key(key32, purpose);
         return computeAsconOtp(key.key, nonce, msg);
     }

@@ -20,7 +20,7 @@ Once bootstrapped with `rsu[0]`, the vehicle's purely kinematic **CTRA (Constant
 | [`artery-sim/`](artery-sim) | Host-PC CrowNet 5G NR (OMNeT++ 6.3 + INET 4 + Artery + Simu5G + SUMO) container, `Makefile`, `setup_artery.sh`, launchers (`run-sim.sh`, `run-hil-quad.sh`, `run-hil-baseline{1,2,3}.sh`, `run-hil-baselines.sh`), and `scenario/` |
 | [`setup-vm.sh`](setup-vm.sh) | Sets up the complementary Ubuntu 24.04 libvirt/KVM VM (`optee-arm64-vm`) with OP-TEE DevKit & `libteec` |
 | [`rsu-quad-ssh.sh`](rsu-quad-ssh.sh) | Launches 4 concurrent `rsu[0]`..`rsu[3]` OP-TEE gateway sessions on the Raspberry Pi 3 over SSH |
-| [`security/proverif/`](security/proverif) | Formal symbolic security verification suite in ProVerif 2.05 (`01`–`05` `.pv` models + `run-proverif.sh`) |
+| [`security/proverif/`](security/proverif) | Formal symbolic security verification suite in ProVerif 2.05 (`01`–`06` `.pv` models + `run-proverif.sh`) |
 | [`TESTS.md`](TESTS.md) | Comprehensive reference of every test, simulation, HIL setup, ProVerif model, class, wire format, and expected output |
 
 ---
@@ -30,7 +30,7 @@ Once bootstrapped with `rsu[0]`, the vehicle's purely kinematic **CTRA (Constant
 All test, simulation, and HIL commands accept `OTP=ascon|poly1305` (or `--otp ascon|poly1305`, default: `ascon`) to run every OTP/MAC in the session under a single algorithm — never mixed.
 
 ```bash
-# 1. Host self-test: 7-scenario OP-TEE gateway self-test (HOST_SIM mode)
+# 1. Host self-test: 8-scenario OP-TEE gateway self-test (HOST_SIM mode, includes 3-vehicle V2V & impostor + latency metrics)
 make run                       # or: make run OTP=poly1305
 
 # 2. Pure CrowNet 5G NR (Artery + Simu5G) 4-RSU Manhattan Grid simulation
@@ -64,7 +64,7 @@ make vm-hil [OTP=ascon|poly1305] # launch 4-RSU daemon inside VM (pair with: mak
 | Command | Flags / Variables | What it does |
 |---|---|---|
 | `make build` | — | Builds `rsu-optee-gateway/app` (`HOST_SIM` self-test + `rsu` HIL daemon) |
-| `make run` / `make test` | `OTP=ascon\|poly1305` *(default `ascon`)* | Builds and runs the 7-scenario OP-TEE gateway self-test |
+| `make run` / `make test` | `OTP=ascon\|poly1305` *(default `ascon`)* | Builds and runs the 8-scenario OP-TEE gateway self-test (including 2 legitimate + 1 impostor V2V & latency metrics) |
 | `make vm` | `OTP=ascon\|poly1305` *(default `ascon`)* | Syncs the repository into `optee-arm64-vm` and runs the self-test |
 | `make vm-hil` | `OTP=ascon\|poly1305` *(default `ascon`)* | Starts 4 concurrent `rsu[0]`..`rsu[3]` processes inside `optee-arm64-vm` (pair with `HIL_IFACE=virbr0` on host) |
 | `make rpi3` | `PI_IP=<ip>` *(optional)* | Cross-compiles the `.ta` and `./app` for Raspberry Pi 3 (`-mcpu=cortex-a53`) and deploys via SSH when `PI_IP` is set |
@@ -77,7 +77,7 @@ make vm-hil [OTP=ascon|poly1305] # launch 4-RSU daemon inside VM (pair with: mak
 | `make hil-baseline2` | `HIL_IFACE=<nic>` *(required)*, `OTP=ascon\|poly1305`, `GUI=1`, `VERBOSE=1`, `CSV_PREFIX=<path>` | Runs standalone **Baseline 2** 5G NR RPi3 HIL (`HIL_RPi3_QuadRsu_Baseline2`: reactive Secrecy Forwarding without CTRA on all 4 physical RPi3 OP-TEE RSUs) |
 | `make hil-baseline3` | `HIL_IFACE=<nic>` *(required)*, `OTP=ascon\|poly1305`, `GUI=1`, `VERBOSE=1`, `CSV_PREFIX=<path>` | Runs standalone **Baseline 3** 5G NR RPi3 HIL (`HIL_RPi3_QuadRsu_Baseline3`: naive backhaul flooding to all $N-1$ RSUs on all 4 physical RPi3 OP-TEE RSUs) |
 | `make hil-baselines` | `HIL_IFACE=<nic>` *(required)*, `PI_IP=<ip>` *(required)*, `OTP=ascon\|poly1305`, `RUNS=1`, `BASELINES=baseline1,baseline2,baseline3,full` | Runs the sequential multi-baseline RPi3 5G NR HIL suite (`baseline1` → `baseline2` → `baseline3` → `full`), auto-restarting the 4 Pi RSUs per run and writing per-run outputs + `<suite>-comparison.csv` |
-| `make proverif` / `make verify-security` | — | Runs the 5-model ProVerif 2.05 formal symbolic security verification suite (33 security properties + 10 reachability checks) |
+| `make proverif` / `make verify-security` | — | Runs the 6-model ProVerif 2.05 formal symbolic security verification suite (38 security properties + 12 reachability checks, including 3-vehicle V2V & impostor resistance) |
 | `make clean` | — | Removes build outputs, `*.sealed*` state files, and simulation result artifacts |
 
 ---
@@ -112,7 +112,7 @@ Usage:
 
 *(In `rsu-optee-gateway/Makefile`, you can also pass `TEE_MODE=HOST_SIM|OPTEE`, `OTP=ascon|poly1305`, `IFACE=<nic>`, `SESSION_TIMEOUT=<sec>`, `PLATFORM=<name>`, `PI_IP=<ip>`, and `VM_ARGS=<targets>`.)*
 
-Running `./rsu-optee-gateway/app --otp ascon` or `--otp poly1305` (or `make run OTP=ascon` / `make run OTP=poly1305`, `make sim OTP=...`, `make hil-quad HIL_IFACE=<nic> OTP=...`) runs all 7 scenarios (plus subtests `4a`–`4m` and `7a`–`7e`) under the single selected OTP/MAC algorithm, ending with:
+Running `./rsu-optee-gateway/app --otp ascon` or `--otp poly1305` (or `make run OTP=ascon` / `make run OTP=poly1305`, `make sim OTP=...`, `make hil-quad HIL_IFACE=<nic> OTP=...`) runs all 8 scenarios (plus subtests `4a`–`4m`, `7a`–`7e`, and `8a`–`8e`) under the single selected OTP/MAC algorithm, ending with the latency & cryptographic metrics summary (`mean / std / min / max`):
 
 ```text
 results:
@@ -122,7 +122,8 @@ results:
   4. handover rsu[0] -> rsu[1]           Secure Marshaling (4a-4g): ok, Secrecy Forwarding (4h-4m): ok   ok
   5. CY_g of no gateway                  vehicle: no   operator Active_03: no   ignored: 1   ok
   6. before t_0 (TA enforced)            vehicle: no   operator Active_03: no   ignored: 1   ok
-  7. security & HIL checks (7a-7e)       Reboot/DoS, CA PKI, Operator, HIL & SecFwd   ok
+  7. security & HIL checks (7a-7e)       Reboot/DoS, CA PKI, Operator-only, HIL & SecFwd   ok
+  8. 3-vehicle V2V & impostor (8a-8e)    2 Legit + 1 Impostor, V2V K_G & Handover (8a-8e)  ok
 gateway OK
 ```
 
@@ -181,7 +182,7 @@ In **4-RSU HIL**, all 4 Manhattan Grid RSUs execute in isolated OP-TEE TA sessio
    - `--rebuild`: Rebuilds `artery-sim/build/libtee_v2x.so` before starting CrowNet.
    - `-- <extra opp_run flags>`: Forwards additional flags directly to `opp_run_release` (e.g. `--*.rsu[*].app[0].hilHandshakeTimeout=25s`).
 
-CrowNet drives SUMO mobility around the **400 m × 400 m Manhattan Grid** (`20 m/s` along `w_0 w_1 n_0 n_1 e_0 e_1 s_0 s_1`), **Simu5G 5G NR** (`3.5 GHz` n78, numerology μ=1 / `30 kHz` SCS, `25 RBs`, 4 `gNodeB`s with full-mesh X2 handover + `UPF` + `Router`), vehicle `node[0]` (`ApplicationLayerVehicle` with Artery `VehicleMiddleware` + purely kinematic `CtraPredictor`), the ESA, and Cloud verification (`BackhaulBroker`), bridging `0x88b5` radio and `0x88b6` backhaul traffic over `<host-nic>` so `rsu[0]`..`rsu[3]` execute initial bootstrapping, SmartData marshaling, selective CTRA token pre-fetching, and TrustZone-to-TrustZone **Secrecy Forwarding** on the physical RPi3. Once `Session_Hello` / `Session_Ack` discovery completes, `RawSocket` pins each side's learned peer unicast MAC (`setPeerMac`) so LAN switches/routers do not drop concurrent 4-RSU frames under broadcast storm control.
+CrowNet drives SUMO mobility for **3 vehicles** around the **400 m × 400 m Manhattan Grid** (`20 m/s` along `w_0 w_1 n_0 n_1 e_0 e_1 s_0 s_1`) — **`node[0]` and `node[1]`** (2 authorized legitimate peers exchanging `5 Hz` `AES-128-GCM(K_G)` `V2V_Data` and `10 Hz` `Secure_Data` telemetry) plus **`node[2]`** (1 unauthorized impostor attempting bootstrap, forged OT telemetry, forged handovers, V2V spoofing, and V2V eavesdropping) — over **Simu5G 5G NR** (`3.5 GHz` n78, numerology μ=1 / `30 kHz` SCS, `25 RBs`, 4 `gNodeB`s with full-mesh X2 handover + `UPF` + `Router`), bridging `0x88b5` radio and `0x88b6` backhaul traffic over `<host-nic>` so `rsu[0]`..`rsu[3]` execute initial bootstrapping, SmartData marshaling, selective CTRA token pre-fetching, and TrustZone-to-TrustZone **Secrecy Forwarding** on the physical RPi3. Once `Session_Hello` / `Session_Ack` discovery completes, `RawSocket` pins each side's learned peer unicast MAC (`setPeerMac`) so LAN switches/routers do not drop concurrent 4-RSU frames under broadcast storm control.
 
 ---
 
@@ -207,6 +208,7 @@ At startup, neighboring RSUs exchange CA-signed certificates inside their TrustZ
 | 2 | `Forwarding_Request` (`18`) | $\text{Vehicle} \to G_{i+2}$ | Radio (`0x88b5`) | Sent when entering `handoverRadius = 160 m`; carries $\text{auth}_{i+2} = \text{SHA256}(\tau_{i+2})$ and $\text{OTP} = \text{MAC}(KT_i^{32}, \text{auth}_{i+2} \oplus t_c, \text{type} \parallel \text{auth}_{i+2})$ (`TA_GATEWAY_CMD_HANDLE_FORWARDING_REQUEST`) |
 | 3 | `Forwarding_Granted` (`19`) | $G_{i+2} \to \text{Vehicle}$ | Radio (`0x88b5`) | Sends $E_{KT_i}(\{\text{nextRsus}, \text{auth}'_{i+2}, K_{G_{i+2}}, \text{OTP}'\})$ with $\text{auth}'_{i+2} = \text{SHA256}(KT_i \parallel \text{auth}_{i+2})$ and fresh $\text{OTP}'$; vehicle switches to target key $K_{G_{i+2}}$ |
 | – | `Secure_Data` (`20`) | $\text{Vehicle} \to \text{RSU}$ | Radio (`0x88b5`) | SmartData OT packet marshaled in TA (`TA_GATEWAY_CMD_SECURE_MARSHAL_OT_TO_IT`) → IT Cloud backhaul (`0x88b6`) |
+| – | `V2V_Data` (`22`) | $\text{Vehicle} \leftrightarrow \text{Vehicle}$ | 5G NR Uu (Normal World relay) | Group peer packet sealed with `AES-128-GCM(K_G, SmartData)` (`sealV2vData`/`openV2vData`); enforces segment isolation ($K_{G_i} \neq K_{G_j}$) and blocks impostor eavesdropping/spoofing |
 
 ---
 
@@ -226,6 +228,6 @@ At startup, neighboring RSUs exchange CA-signed certificates inside their TrustZ
 
 Every `NR_5G` and `HIL_RPi3_QuadRsu` run prints a structured **V2X 5G NR + OP-TEE Evaluation Report** at completion and exports 3 CSV files into `artery-sim/scenario/results/` (default prefix `<config>-<otp>`, overridable via `CSV_PREFIX=<path>` / `--csv-prefix <path>`):
 
-- **`<prefix>-summary.csv`** (`category,metric,value,unit,description`): Aggregated academic V2X & TEE metrics — OT/E2E PDR & PLR, TA acceptance rate, OT/Cloud goodput (`kbps`), security control overhead (`%`), E2E OT→Cloud latency (`mean/std/min/p50/p95/p99/max`), 5G NR uplink latency, RSU OP-TEE TA turnaround latency, RFC 3550 latency jitter (IPDV), bootstrap & Operator E2E delay, Secrecy Forwarding handover delay & success rate, Handover Interruption Time (HIT), CTRA prediction accuracy, pre-fetch lead time, backhaul signaling reduction (`%`), 5G NR X2 radio handovers, and Simu5G 5G NR DL/UL SINR & CQI.
-- **`<prefix>-handovers.csv`**: Per-handover event log (`from_rsu`, `to_rsu`, CTRA predict & pre-fetch timestamps/accuracy, 5G NR X2 gNB switch, `Forwarding_Request`/`Granted` timestamps, pre-fetch lead time, handover E2E delay, HIT, distance).
-- **`<prefix>-packets.csv`**: Per-packet time-series (`seq`, `tx_time_s`, `rsu_rx_time_s`, `cloud_rx_time_s`, `rsu`, `serving_gnb`, `ot_bytes`, `it_json_bytes`, `nr_uplink_ms`, `rsu_ta_ms`, `e2e_latency_ms`, `jitter_ms`) ready for plotting CDFs, latency timelines, and jitter distributions.
+- **`<prefix>-summary.csv`** (`category,metric,value,unit,description`): Aggregated academic V2X & TEE metrics — OT/E2E PDR & PLR, TA acceptance rate, OT/Cloud goodput (`kbps`), security control overhead (`%`), E2E OT→Cloud latency (`mean/std/min/p50/p95/p99/max`), 5G NR uplink latency, RSU OP-TEE TA turnaround latency, RFC 3550 latency jitter (IPDV), bootstrap & Operator E2E delay, Secrecy Forwarding handover delay & success rate, Handover Interruption Time (HIT), CTRA prediction accuracy, pre-fetch lead time, backhaul signaling reduction (`%`), 5G NR X2 radio handovers, Simu5G 5G NR DL/UL SINR & CQI, **security & cryptographic latencies (`mean/std/min/max`)** (`auth_latency_*_ms`, `group_key_latency_*_ms`, `ecdh_exchange_latency_*_ms`, `v2v_latency_*_ms`, `ecdh_latency_*_us`, `otp_latency_*_us`, `aes_encrypt_latency_*_us`, `aes_decrypt_latency_*_us`), and **3-vehicle V2V & impostor resistance counters** (`v2v_pdr_pct`, `v2v_cross_segment_isolated`, `impostor_bootstrap_rejected`, `impostor_ot_rejected`, `impostor_v2v_rejected`, `impostor_eavesdrop_succeeded`).
+- **`<prefix>-handovers.csv`**: Per-handover event log (`handover_id`, `vehicle`, `from_rsu`, `to_rsu`, CTRA predict & pre-fetch timestamps/accuracy, 5G NR X2 gNB switch, `Forwarding_Request`/`Granted` timestamps, pre-fetch lead time, handover E2E delay, HIT, distance).
+- **`<prefix>-packets.csv`**: Per-packet time-series (`seq`, `vehicle`, `tx_time_s`, `rsu_rx_time_s`, `cloud_rx_time_s`, `rsu`, `serving_gnb`, `ot_bytes`, `it_json_bytes`, `nr_uplink_ms`, `rsu_ta_ms`, `e2e_latency_ms`, `jitter_ms`) ready for plotting CDFs, latency timelines, and jitter distributions.

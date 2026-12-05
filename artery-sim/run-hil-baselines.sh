@@ -298,6 +298,18 @@ key_metrics = [
     ("handover_interruption_time_max_ms", "HIT Max", "ms"),
     ("ctra_prediction_accuracy_pct", "CTRA Accuracy", "%"),
     ("backhaul_signaling_reduction_pct", "Backhaul Reduction", "%"),
+    ("v2v_pdr_pct", "V2V Group PDR", "%"),
+    ("v2v_latency_mean_ms", "V2V Latency Mean", "ms"),
+    ("auth_latency_mean_ms", "Auth Latency Mean", "ms"),
+    ("group_key_latency_mean_ms", "Group Key Mean", "ms"),
+    ("ecdh_latency_mean_us", "ECDH Prim Mean", "us"),
+    ("otp_latency_mean_us", "OTP Prim Mean", "us"),
+    ("aes_encrypt_latency_mean_us", "AES Enc Mean", "us"),
+    ("aes_decrypt_latency_mean_us", "AES Dec Mean", "us"),
+    ("impostor_bootstrap_granted", "Impostor Boot OK", "count"),
+    ("impostor_cloud_accepted", "Impostor Cloud OK", "pkts"),
+    ("impostor_v2v_accepted", "Impostor V2V OK", "pkts"),
+    ("impostor_eavesdrop_succeeded", "Impostor Eavesdrop", "pkts"),
 ]
 
 print("\n==============================================================================")

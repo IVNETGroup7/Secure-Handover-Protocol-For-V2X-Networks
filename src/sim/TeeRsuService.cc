@@ -322,15 +322,30 @@ void TeeRsuService::initLocalTee()
 
 void TeeRsuService::onRadioRx(const ProtocolMsg& msg, size_t wireBytes)
 {
+    if (msg.getType() == V2V_Data) {
+        // 5G NR Uu V2V relay (Normal World only: RSU forwards ciphertext E_{K_G}(Data) without decrypting)
+        if (!msg.getDestination().empty() && msg.getDestination() != mName) {
+            sendRadio(msg);
+        }
+        return;
+    }
     if (msg.getType() == Handover_Predict && msg.getDestination() == mName) {
         ++mHandoversTriggered;
     }
     if (msg.getType() == Secure_Data && msg.getDestination() == mName && mBroker) {
-        mBroker->recordRsuSecureDataRx(mName, omnetpp::simTime().inUnit(omnetpp::SIMTIME_NS), wireBytes);
+        mBroker->recordRsuSecureDataRx(mName, msg.getSender(),
+            omnetpp::simTime().inUnit(omnetpp::SIMTIME_NS), wireBytes);
     }
     if (mEnableHil) {
         if (!mHilRadio || msg.getDestination() != mName) {
             return;
+        }
+        // Keep the physical RSU's simulation-time anchor fresh (< 5 ms) right before
+        // time-sensitive PTP / OTP messages so an earlier queued Clock_Anchor from
+        // before a blocking OP-TEE ECDH call can never rewind the RSU clock.
+        if (msg.getType() == PTP || msg.getType() == PTP_Delay_Request
+            || msg.getType() == Auth_Request || msg.getType() == Forwarding_Request) {
+            sendHilClockAnchor();
         }
         sendMsg(*mHilRadio, msg);
         EV_INFO << mName << " [HIL]: forwarded 5G NR radio " << messageTypeName(msg.getType())
@@ -494,8 +509,10 @@ void TeeRsuService::sendHilClockAnchor()
 
 void TeeRsuService::maybeSyncHilClock()
 {
-    // Only rsu[0] drives periodic clock anchors on the shared 0x88b6 bus, and rate-limits
-    // by wall clock (>= 50 ms) so TraCI startup catch-up does not burst-drop frames on the NIC.
+    // Only rsu[0] drives periodic clock anchors on the shared 0x88b6 bus.
+    // Send a steady 100 ms heartbeat (or immediately if sim/wall drift > 20 ms after >= 50 ms)
+    // so an RSU waking up from a ~1-3 s blocking OP-TEE ECDH call always drains a recent
+    // Clock_Anchor (<= 100 ms old) rather than a 1+ s stale anchor from earlier in the call.
     if (getParentModule()->getIndex() != 0) {
         return;
     }
@@ -505,7 +522,7 @@ void TeeRsuService::maybeSyncHilClock()
     if (mHilClockSent) {
         const double wallDelta = std::chrono::duration<double>(wallNow - mHilClockRefWall).count();
         const double simDelta = (simNow - mHilClockRefSim).dbl();
-        if (wallDelta >= 0.050 && std::abs(wallDelta - simDelta) > 0.020) {
+        if (wallDelta >= 0.100 || (wallDelta >= 0.050 && std::abs(wallDelta - simDelta) > 0.020)) {
             sync = true;
         }
     }

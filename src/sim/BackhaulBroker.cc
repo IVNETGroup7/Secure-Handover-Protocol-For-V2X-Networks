@@ -91,6 +91,33 @@ std::optional<int64_t> parseJsonTimingNs(const std::string& json)
     }
 }
 
+std::optional<std::string> parseJsonTrust(const std::string& json)
+{
+    const std::string key = "\"Trust\":\"";
+    const size_t pos = json.find(key);
+    if (pos == std::string::npos) {
+        return std::nullopt;
+    }
+    const size_t start = pos + key.size();
+    const size_t end = json.find('"', start);
+    if (end == std::string::npos || end == start) {
+        return std::nullopt;
+    }
+    return json.substr(start, end - start);
+}
+
+std::string hexBytes(const Bytes& data)
+{
+    static const char digits[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(data.size() * 2);
+    for (uint8_t b : data) {
+        out.push_back(digits[b >> 4]);
+        out.push_back(digits[b & 0x0f]);
+    }
+    return out;
+}
+
 std::string fmt(double v, int prec = 3)
 {
     std::ostringstream oss;
@@ -109,6 +136,7 @@ BackhaulBroker::~BackhaulBroker() = default;
 
 void BackhaulBroker::initialize()
 {
+    CryptoMetrics::instance().reset();
     mQuietTrace = par("quietTrace").boolValue();
     if (const char* envVerbose = std::getenv("V2X_VERBOSE"); envVerbose && envVerbose[0] == '1') {
         mQuietTrace = false;
@@ -277,9 +305,38 @@ void BackhaulBroker::deliver(const ProtocolMsg& msg)
     rsu->second(msg);
 }
 
-void BackhaulBroker::recordVehicleTx(MessageType type, size_t wireBytes, int servingGnbId)
+void BackhaulBroker::registerVehicle(const std::string& vehicle, bool impostor, const Bytes& authD)
 {
-    mCurrentServingGnb = servingGnbId;
+    if (impostor) {
+        mImpostors.insert(vehicle);
+    } else {
+        mLegitVehicles.insert(vehicle);
+    }
+    if (!authD.empty()) {
+        mAuthDHexToVehicle[hexBytes(authD)] = vehicle;
+    }
+}
+
+void BackhaulBroker::recordImpostorTx(MessageType type)
+{
+    if (type == Secure_Data) {
+        ++mImpostorSecureDataSent;
+    } else if (type == Forwarding_Request) {
+        ++mImpostorFwdRequestsSent;
+    } else if (type == V2V_Data) {
+        ++mImpostorV2vSent;
+    } else {
+        ++mImpostorControlSent;
+    }
+}
+
+void BackhaulBroker::recordVehicleTx(const std::string& vehicle, MessageType type, size_t wireBytes, int servingGnbId)
+{
+    mServingGnb[vehicle] = servingGnbId;
+    if (isImpostor(vehicle)) {
+        recordImpostorTx(type);
+        return;
+    }
     if (type == Secure_Data) {
         ++mSecureDataSent;
         mDataBytesSent += wireBytes;
@@ -288,94 +345,102 @@ void BackhaulBroker::recordVehicleTx(MessageType type, size_t wireBytes, int ser
             mFirstDataTxSec = now;
         }
         mLastDataTxSec = now;
-    } else {
+    } else if (type != V2V_Data) {
         ++mControlPacketsSent;
         mControlBytesSent += wireBytes;
     }
 }
 
-void BackhaulBroker::recordBootstrapTiming(double startSec, double readySec)
+void BackhaulBroker::recordBootstrapTiming(const std::string& vehicle, double startSec, double readySec)
 {
+    const double delayMs = (readySec - startSec) * 1000.0;
+    mBootstrapDelaysMs.push_back(delayMs);
     if (!mBootstrapped) {
         mBootstrapped = true;
         mBootstrapStartSec = startSec;
         mBootstrapReadySec = readySec;
     }
     if (mQuietTrace) {
-        std::printf("[EVAL t=%.3fs] Bootstrap complete (delay=%.2f ms)\n",
-            readySec, (readySec - startSec) * 1000.0);
+        std::printf("[EVAL t=%.3fs] %s: Bootstrap complete (delay=%.2f ms)\n",
+            readySec, vehicle.c_str(), delayMs);
         std::fflush(stdout);
     }
 }
 
-void BackhaulBroker::recordCtraPrediction(double tSec, const std::string& fromRsu, const std::string& predictedRsu,
-    double currDistM, double minDistM, double ttcSec)
+void BackhaulBroker::recordCtraPrediction(const std::string& vehicle, double tSec, const std::string& fromRsu,
+    const std::string& predictedRsu, double currDistM, double minDistM, double ttcSec)
 {
     ++mCtraPredictionsSent;
-    mPendingPredFrom = fromRsu;
-    mPendingPredTarget = predictedRsu;
-    mPendingPredTimeSec = tSec;
-    mPendingPrefetchReadySec = -1.0;
+    auto& p = mPending[vehicle];
+    p.predFrom = fromRsu;
+    p.predTarget = predictedRsu;
+    p.predTimeSec = tSec;
+    p.prefetchReadySec = -1.0;
     if (mQuietTrace) {
-        std::printf("[EVAL t=%.3fs] CTRA predict: %s -> %s (d_curr=%.1f m, d_min=%.1f m in %.1f s)\n",
-            tSec, fromRsu.c_str(), predictedRsu.c_str(), currDistM, minDistM, ttcSec);
+        std::printf("[EVAL t=%.3fs] %s: CTRA predict: %s -> %s (d_curr=%.1f m, d_min=%.1f m in %.1f s)\n",
+            tSec, vehicle.c_str(), fromRsu.c_str(), predictedRsu.c_str(), currDistM, minDistM, ttcSec);
         std::fflush(stdout);
     }
 }
 
-void BackhaulBroker::recordFloodEvent(double tSec, const std::string& fromRsu, size_t neighborsNotified,
-    double currDistM)
+void BackhaulBroker::recordFloodEvent(const std::string& vehicle, double tSec, const std::string& fromRsu,
+    size_t neighborsNotified, double currDistM)
 {
     ++mFloodEvents;
     mFloodNoticesSent += static_cast<long>(neighborsNotified);
-    mPendingPrefetchReadySec = tSec;
+    mPending[vehicle].prefetchReadySec = tSec;
     if (mQuietTrace) {
-        std::printf("[EVAL t=%.3fs] Naive Flood #%ld: %s -> ALL %zu neighbor RSUs (d_curr=%.1f m, mode=BASELINE3_FLOODING)\n",
-            tSec, mFloodEvents, fromRsu.c_str(), neighborsNotified, currDistM);
+        std::printf("[EVAL t=%.3fs] %s: Naive Flood #%ld: %s -> ALL %zu neighbor RSUs (d_curr=%.1f m, mode=BASELINE3_FLOODING)\n",
+            tSec, vehicle.c_str(), mFloodEvents, fromRsu.c_str(), neighborsNotified, currDistM);
         std::fflush(stdout);
     }
 }
 
-void BackhaulBroker::recordPrefetchReady(double tSec, const std::string& targetRsu, double /*rttMs*/)
+void BackhaulBroker::recordPrefetchReady(const std::string& vehicle, double tSec, const std::string& targetRsu,
+    double /*rttMs*/)
 {
-    if (targetRsu == mPendingPredTarget) {
-        mPendingPrefetchReadySec = tSec;
+    auto& p = mPending[vehicle];
+    if (targetRsu == p.predTarget) {
+        p.prefetchReadySec = tSec;
     }
 }
 
-void BackhaulBroker::recordHandoverRequest(double tSec, const std::string& /*fromRsu*/,
+void BackhaulBroker::recordHandoverRequest(const std::string& vehicle, double tSec, const std::string& /*fromRsu*/,
     const std::string& /*targetRsu*/, double distM)
 {
     ++mHandoversAttempted;
-    mPendingFwdReqSec = tSec;
-    mPendingHandoverDistM = distM;
+    auto& p = mPending[vehicle];
+    p.fwdReqSec = tSec;
+    p.distM = distM;
 }
 
-void BackhaulBroker::recordHandoverComplete(double tSec, const std::string& fromRsu, const std::string& targetRsu,
-    double e2eDelayMs, double leadTimeMs)
+void BackhaulBroker::recordHandoverComplete(const std::string& vehicle, double tSec, const std::string& fromRsu,
+    const std::string& targetRsu, double e2eDelayMs, double leadTimeMs)
 {
     ++mHandoversCompleted;
-    const bool accurate = (!mPendingPredTarget.empty() && mPendingPredTarget == targetRsu);
+    auto& p = mPending[vehicle];
+    const bool accurate = (!p.predTarget.empty() && p.predTarget == targetRsu);
     if (accurate) {
         ++mCtraPredictionsAccurate;
     }
 
     HandoverRecord rec;
     rec.id = static_cast<int>(mHandoversCompleted);
+    rec.vehicle = vehicle;
     rec.fromRsu = fromRsu;
     rec.toRsu = targetRsu;
-    rec.ctraPredictTimeSec = mPendingPredTimeSec;
+    rec.ctraPredictTimeSec = p.predTimeSec;
     rec.ctraAccurate = accurate;
-    rec.prefetchReadyTimeSec = mPendingPrefetchReadySec;
-    rec.fwdReqTimeSec = mPendingFwdReqSec;
+    rec.prefetchReadyTimeSec = p.prefetchReadySec;
+    rec.fwdReqTimeSec = p.fwdReqSec;
     rec.fwdGrantedTimeSec = tSec;
     rec.prefetchLeadTimeMs = leadTimeMs;
     rec.handoverE2EDelayMs = e2eDelayMs;
-    rec.handoverDistM = mPendingHandoverDistM;
+    rec.handoverDistM = p.distM;
 
-    // Pair with the nearest unmatched 5G NR X2 radio handover event
+    // Pair with the nearest unmatched 5G NR X2 radio handover event for this vehicle
     for (auto& nr : mNrHandovers) {
-        if (!nr.matched && std::abs(nr.timeSec - tSec) <= 10.0) {
+        if (!nr.matched && nr.vehicle == vehicle && std::abs(nr.timeSec - tSec) <= 10.0) {
             nr.matched = true;
             rec.nrX2HandoverTimeSec = nr.timeSec;
             rec.nrFromGnb = nr.fromGnb;
@@ -388,37 +453,32 @@ void BackhaulBroker::recordHandoverComplete(double tSec, const std::string& from
 
     if (mQuietTrace) {
         if (mHandoverMode == "rebootstrap") {
-            std::printf("[EVAL t=%.3fs] Re-Bootstrap Handover #%d: %s -> %s (delay=%.2f ms, mode=BASELINE1_REBOOTSTRAP)\n",
-                tSec, rec.id, fromRsu.c_str(), targetRsu.c_str(), e2eDelayMs);
+            std::printf("[EVAL t=%.3fs] %s: Re-Bootstrap Handover #%d: %s -> %s (delay=%.2f ms, mode=BASELINE1_REBOOTSTRAP)\n",
+                tSec, vehicle.c_str(), rec.id, fromRsu.c_str(), targetRsu.c_str(), e2eDelayMs);
         } else if (mHandoverMode == "reactive_secrecy_forwarding") {
-            std::printf("[EVAL t=%.3fs] Reactive Handover #%d: %s -> %s (delay=%.2f ms, mode=BASELINE2_REACTIVE)\n",
-                tSec, rec.id, fromRsu.c_str(), targetRsu.c_str(), e2eDelayMs);
+            std::printf("[EVAL t=%.3fs] %s: Reactive Handover #%d: %s -> %s (delay=%.2f ms, mode=BASELINE2_REACTIVE)\n",
+                tSec, vehicle.c_str(), rec.id, fromRsu.c_str(), targetRsu.c_str(), e2eDelayMs);
         } else if (mHandoverMode == "flooding_secrecy_forwarding") {
-            std::printf("[EVAL t=%.3fs] Flooding Handover #%d: %s -> %s (delay=%.2f ms, flood_lead=%.0f ms, mode=BASELINE3_FLOODING)\n",
-                tSec, rec.id, fromRsu.c_str(), targetRsu.c_str(), e2eDelayMs, leadTimeMs);
+            std::printf("[EVAL t=%.3fs] %s: Flooding Handover #%d: %s -> %s (delay=%.2f ms, flood_lead=%.0f ms, mode=BASELINE3_FLOODING)\n",
+                tSec, vehicle.c_str(), rec.id, fromRsu.c_str(), targetRsu.c_str(), e2eDelayMs, leadTimeMs);
         } else {
-            std::printf("[EVAL t=%.3fs] Handover #%d: %s -> %s (delay=%.2f ms, prefetch_lead=%.0f ms, CTRA=%s)\n",
-                tSec, rec.id, fromRsu.c_str(), targetRsu.c_str(), e2eDelayMs, leadTimeMs,
+            std::printf("[EVAL t=%.3fs] %s: Handover #%d: %s -> %s (delay=%.2f ms, prefetch_lead=%.0f ms, CTRA=%s)\n",
+                tSec, vehicle.c_str(), rec.id, fromRsu.c_str(), targetRsu.c_str(), e2eDelayMs, leadTimeMs,
                 accurate ? "HIT" : "MISS");
         }
         std::fflush(stdout);
     }
 
-    mPendingPredFrom.clear();
-    mPendingPredTarget.clear();
-    mPendingPredTimeSec = -1.0;
-    mPendingPrefetchReadySec = -1.0;
-    mPendingFwdReqSec = -1.0;
-    mPendingHandoverDistM = -1.0;
+    p = PendingHandover{};
 }
 
-void BackhaulBroker::recordNrRadioHandover(double tSec, int fromGnb, int toGnb)
+void BackhaulBroker::recordNrRadioHandover(const std::string& vehicle, double tSec, int fromGnb, int toGnb)
 {
-    mCurrentServingGnb = toGnb;
-    mNrHandovers.push_back({ tSec, fromGnb, toGnb, false });
+    mServingGnb[vehicle] = toGnb;
+    mNrHandovers.push_back({ vehicle, tSec, fromGnb, toGnb, false });
     if (mQuietTrace) {
-        std::printf("[EVAL t=%.3fs] 5G NR X2 Handover #%zu: gNB[%d] -> gNB[%d]\n",
-            tSec, mNrHandovers.size(), fromGnb - 1, toGnb - 1);
+        std::printf("[EVAL t=%.3fs] %s: 5G NR X2 Handover #%zu: gNB[%d] -> gNB[%d]\n",
+            tSec, vehicle.c_str(), mNrHandovers.size(), fromGnb - 1, toGnb - 1);
         std::fflush(stdout);
     }
 }
@@ -439,14 +499,26 @@ void BackhaulBroker::recordNrRadioSample(double sinrDlDb, double sinrUlDb, doubl
     }
 }
 
-void BackhaulBroker::recordRsuSecureDataRx(const std::string& rsuName, int64_t rsuRxNs, size_t wireBytes)
+void BackhaulBroker::recordRsuSecureDataRx(const std::string& rsuName, const std::string& sender,
+    int64_t rsuRxNs, size_t wireBytes)
 {
+    if (isImpostor(sender)) {
+        ++mImpostorSecureDataAtRsu;
+        ++mPendingImpostorAtRsu[rsuName];
+        return;
+    }
     ++mRsuSecureDataRx;
-    mRsuRxQueues[rsuName].push_back({ rsuRxNs, wireBytes });
+    mRsuRxQueues[rsuName + "|" + sender].push_back({ rsuRxNs, wireBytes });
 }
 
 void BackhaulBroker::recordRsuMarshalRefused(const std::string& rsuName)
 {
+    auto it = mPendingImpostorAtRsu.find(rsuName);
+    if (it != mPendingImpostorAtRsu.end() && it->second > 0) {
+        --(it->second);
+        ++mImpostorMarshalRejected;
+        return;
+    }
     ++mMarshalRefusedTotal;
     ++mMarshalRefusedPerRsu[rsuName];
 }
@@ -466,9 +538,20 @@ bool BackhaulBroker::postToCloud(const std::string& rsuName, const Bytes& itPack
     std::optional<Bytes> json;
     if (end != std::string::npos && start != std::string::npos && start < end) {
         const size_t value = start + field.size();
-        if (const auto ys = base64Decode(text.substr(value, text.find("\r\n", value) - value))) {
+        const std::string ysB64 = text.substr(value, text.find("\r\n", value) - value);
+        Bytes kEg;
+        if (const auto cached = mCloudKeyCache.find(ysB64); cached != mCloudKeyCache.end()) {
+            kEg = cached->second;
+        } else if (const auto ys = base64Decode(ysB64)) {
             try {
-                const Bytes kEg = computeKEg(cloud().key.get(), publicKeyFromDer(*ys).get());
+                kEg = computeKEg(cloud().key.get(), publicKeyFromDer(*ys).get());
+                mCloudKeyCache[ysB64] = kEg;
+            } catch (const std::runtime_error&) {
+                kEg.clear();
+            }
+        }
+        if (!kEg.empty()) {
+            try {
                 json = aesGcmDecrypt(kEg, Bytes(itPacket.begin() + static_cast<long>(end) + 4, itPacket.end()));
             } catch (const std::runtime_error&) {
                 json.reset();
@@ -481,27 +564,38 @@ bool BackhaulBroker::postToCloud(const std::string& rsuName, const Bytes& itPack
         return false;
     }
 
+    const int64_t cloudRxNs = omnetpp::simTime().inUnit(omnetpp::SIMTIME_NS);
+    const double cloudRxSec = cloudRxNs / 1e9;
+
+    // Extract vehicle transmission timestamp ("Timing":<ns>) and Trust (hex Auth_d)
+    const std::string jsonStr(json->begin(), json->end());
+    const auto txNsOpt = parseJsonTimingNs(jsonStr);
+    const int64_t txNs = txNsOpt.value_or(cloudRxNs);
+    std::string vehicle = "node[0]";
+    if (const auto trustOpt = parseJsonTrust(jsonStr)) {
+        if (const auto it = mAuthDHexToVehicle.find(*trustOpt); it != mAuthDHexToVehicle.end()) {
+            vehicle = it->second;
+        }
+    }
+    if (isImpostor(vehicle)) {
+        ++mImpostorCloudAccepted;
+        return false;
+    }
+
     ++mCloudStored;
     ++mCloudStoredPerRsu[rsuName];
     mCloudJsonBytesTotal += json->size();
     emit(mCloudJsonSignal, static_cast<long>(json->size()));
 
-    const int64_t cloudRxNs = omnetpp::simTime().inUnit(omnetpp::SIMTIME_NS);
-    const double cloudRxSec = cloudRxNs / 1e9;
     if (mFirstCloudRxSec < 0.0) {
         mFirstCloudRxSec = cloudRxSec;
     }
     mLastCloudRxSec = cloudRxSec;
 
-    // Extract exact vehicle transmission timestamp ("Timing":<ns>) from decrypted SmartData JSON
-    const std::string jsonStr(json->begin(), json->end());
-    const auto txNsOpt = parseJsonTimingNs(jsonStr);
-    const int64_t txNs = txNsOpt.value_or(cloudRxNs);
-
-    // Match the corresponding RSU radio arrival timestamp (skipping any older refused packets in HIL)
+    // Match the corresponding RSU radio arrival timestamp (skipping any older refused packets)
     int64_t rsuRxNs = cloudRxNs;
     size_t otBytes = 0;
-    auto& q = mRsuRxQueues[rsuName];
+    auto& q = mRsuRxQueues[rsuName + "|" + vehicle];
     while (!q.empty() && q.front().rxNs < txNs) {
         q.pop_front();
     }
@@ -511,33 +605,37 @@ bool BackhaulBroker::postToCloud(const std::string& rsuName, const Bytes& itPack
         q.pop_front();
     }
 
+    CloudStream& stream = mCloudStreams[vehicle];
     const double e2eMs = std::max(0.0, static_cast<double>(cloudRxNs - txNs) / 1e6);
     const double uplinkMs = (rsuRxNs >= txNs) ? static_cast<double>(rsuRxNs - txNs) / 1e6 : 0.0;
     const double rsuTaMs = (cloudRxNs >= rsuRxNs) ? static_cast<double>(cloudRxNs - rsuRxNs) / 1e6 : 0.0;
-    const double jitterMs = mHasPrevE2e ? std::abs(e2eMs - mPrevE2eMs) : 0.0;
-    mHasPrevE2e = true;
-    mPrevE2eMs = e2eMs;
+    const double jitterMs = stream.hasPrevE2e ? std::abs(e2eMs - stream.prevE2eMs) : 0.0;
+    stream.hasPrevE2e = true;
+    stream.prevE2eMs = e2eMs;
 
-    // Detect RSU transition at Cloud -> compute Handover Interruption Time (HIT)
-    if (!mLastCloudRsu.empty() && mLastCloudRsu != rsuName && mLastCloudRxNs >= 0) {
-        const double hitMs = static_cast<double>(cloudRxNs - mLastCloudRxNs) / 1e6;
+    // Detect per-vehicle RSU transition at Cloud -> compute Handover Interruption Time (HIT)
+    if (!stream.lastRsu.empty() && stream.lastRsu != rsuName && stream.lastRxNs >= 0) {
+        const double hitMs = static_cast<double>(cloudRxNs - stream.lastRxNs) / 1e6;
         for (auto it = mHandoverRecords.rbegin(); it != mHandoverRecords.rend(); ++it) {
-            if (it->fromRsu == mLastCloudRsu && it->toRsu == rsuName && it->interruptionTimeMs < 0.0) {
+            if (it->vehicle == vehicle && it->fromRsu == stream.lastRsu && it->toRsu == rsuName
+                && it->interruptionTimeMs < 0.0) {
                 it->interruptionTimeMs = hitMs;
                 break;
             }
         }
     }
-    mLastCloudRsu = rsuName;
-    mLastCloudRxNs = cloudRxNs;
+    stream.lastRsu = rsuName;
+    stream.lastRxNs = cloudRxNs;
 
+    const int servingGnb = mServingGnb.count(vehicle) ? mServingGnb.at(vehicle) : 0;
     mPacketRecords.push_back(PacketRecord{
         mCloudStored,
+        vehicle,
         static_cast<double>(txNs) / 1e9,
         static_cast<double>(rsuRxNs) / 1e9,
         cloudRxSec,
         rsuName,
-        mCurrentServingGnb,
+        servingGnb,
         otBytes,
         json->size(),
         uplinkMs,
@@ -596,12 +694,13 @@ void BackhaulBroker::exportMetricsAndReport()
     uplinkVec.reserve(mPacketRecords.size());
     rsuTaVec.reserve(mPacketRecords.size());
     jitterVec.reserve(mPacketRecords.size());
+    std::set<std::string> seenJitterVehicles;
     for (size_t i = 0; i < mPacketRecords.size(); ++i) {
         const auto& p = mPacketRecords[i];
         e2eVec.push_back(p.e2eLatencyMs);
         uplinkVec.push_back(p.nrUplinkMs);
         rsuTaVec.push_back(p.rsuTaMs);
-        if (i > 0) {
+        if (!seenJitterVehicles.insert(p.vehicle).second) {
             jitterVec.push_back(p.jitterMs);
         }
     }
@@ -625,6 +724,18 @@ void BackhaulBroker::exportMetricsAndReport()
     const Stats sinrUlSt = computeStats(mSinrUlSamples);
     const Stats cqiDlSt = computeStats(mCqiDlSamples);
     const Stats cqiUlSt = computeStats(mCqiUlSamples);
+
+    const LatencySummary authSum = mAuthLat.summary();
+    const LatencySummary gkSum = mGroupKeyLat.summary();
+    const LatencySummary ecdhExSum = mEcdhExchangeLat.summary();
+    const LatencySummary v2vSum = mV2vLat.summary();
+    const LatencySummary ecdhCryptoSum = CryptoMetrics::instance().ecdh();
+    const LatencySummary otpSum = CryptoMetrics::instance().otp();
+    const LatencySummary aesEncSum = CryptoMetrics::instance().aesEncrypt();
+    const LatencySummary aesDecSum = CryptoMetrics::instance().aesDecrypt();
+    const long v2vSameSegSent = std::max(0L, mV2vSent - mV2vCrossSegment);
+    const double v2vPdrPct = (v2vSameSegSent > 0)
+        ? (100.0 * static_cast<double>(mV2vDelivered) / static_cast<double>(v2vSameSegSent)) : 0.0;
 
     const double otPdrPct = (mSecureDataSent > 0)
         ? (100.0 * static_cast<double>(mRsuSecureDataRx) / static_cast<double>(mSecureDataSent)) : 0.0;
@@ -668,6 +779,8 @@ void BackhaulBroker::exportMetricsAndReport()
             row("metadata", "handover_mode", mHandoverMode, "-", "Handover protocol mode (secrecy_forwarding | rebootstrap | reactive_secrecy_forwarding | flooding_secrecy_forwarding)");
             row("metadata", "radio_technology", "5G_NR_Simu5G_CrowNet", "-", "V2X radio access stack");
             row("metadata", "otp_algorithm", algoName, "-", "Single run-wide OTP/MAC primitive");
+            row("metadata", "legitimate_vehicles", std::to_string(mLegitVehicles.size()), "count", "Authorized legitimate vehicles");
+            row("metadata", "impostor_vehicles", std::to_string(mImpostors.size()), "count", "Unauthorized impostor vehicles");
             row("metadata", "sim_duration_s", fmt(simDurSec, 3), "s", "Total simulated time");
             row("metadata", "active_data_duration_s", fmt(activeDurSec, 3), "s", "Active Secure_Data transmission window");
 
@@ -736,6 +849,42 @@ void BackhaulBroker::exportMetricsAndReport()
             row("5g_nr", "nr_sinr_ul_mean_db", fmt(sinrUlSt.mean, 3), "dB", "Mean 5G NR uplink SINR");
             row("5g_nr", "nr_cqi_dl_mean", fmt(cqiDlSt.mean, 3), "-", "Mean 5G NR downlink CQI");
             row("5g_nr", "nr_cqi_ul_mean", fmt(cqiUlSt.mean, 3), "-", "Mean 5G NR uplink CQI");
+
+            auto addLatRow = [&](const char* cat, const char* prefix, const char* unit, const LatencySummary& s, bool ms, const char* desc) {
+                const auto f = [&](double v) { return fmt(v, 3); };
+                row(cat, (std::string(prefix) + "_count").c_str(), std::to_string(s.count), "count", desc);
+                row(cat, (std::string(prefix) + "_mean_" + unit).c_str(), f(ms ? s.meanMs() : s.meanUs), unit, desc);
+                row(cat, (std::string(prefix) + "_std_" + unit).c_str(), f(ms ? s.stdMs() : s.stdUs), unit, desc);
+                row(cat, (std::string(prefix) + "_min_" + unit).c_str(), f(ms ? s.minMs() : s.minUs), unit, desc);
+                row(cat, (std::string(prefix) + "_max_" + unit).c_str(), f(ms ? s.maxMs() : s.maxUs), unit, desc);
+            };
+            addLatRow("crypto_latency", "auth_latency", "ms", authSum, true, "Authentication latency (Auth_Request->Granted & Forwarding_Request->Granted)");
+            addLatRow("crypto_latency", "group_key_latency", "ms", gkSum, true, "Group key K_G acquisition/rotation latency");
+            addLatRow("crypto_latency", "ecdh_exchange_latency", "ms", ecdhExSum, true, "ECDH_Request -> ECDH_Response + K_dg derivation latency");
+            addLatRow("crypto_latency", "v2v_latency", "ms", v2vSum, true, "Encrypted V2V (AES-128-GCM under K_G) end-to-end latency");
+            addLatRow("crypto_latency", "ecdh_latency", "us", ecdhCryptoSum, false, "P-256 ECDH primitive latency");
+            addLatRow("crypto_latency", "otp_latency", "us", otpSum, false, "OTP/MAC (Ascon/Poly1305) primitive latency");
+            addLatRow("crypto_latency", "aes_encrypt_latency", "us", aesEncSum, false, "AES encryption primitive latency");
+            addLatRow("crypto_latency", "aes_decrypt_latency", "us", aesDecSum, false, "AES decryption primitive latency");
+
+            row("v2v_impostor", "v2v_sent", std::to_string(mV2vSent), "packets", "Encrypted V2V_Data frames sent between legitimate peers");
+            row("v2v_impostor", "v2v_same_segment_sent", std::to_string(v2vSameSegSent), "packets", "Same-segment V2V_Data frames sent between legitimate peers");
+            row("v2v_impostor", "v2v_delivered", std::to_string(mV2vDelivered), "packets", "Encrypted V2V_Data frames verified by same-segment peer");
+            row("v2v_impostor", "v2v_pdr_pct", fmt(v2vPdrPct, 3), "%", "Same-segment V2V encrypted delivery ratio");
+            row("v2v_impostor", "v2v_cross_segment_isolated", std::to_string(mV2vCrossSegment), "packets", "Cross-RSU V2V frames isolated by distinct segment K_G");
+            row("v2v_impostor", "v2v_same_segment_failed", std::to_string(mV2vSameSegmentFailed), "packets", "Same-segment V2V frames failing decryption");
+            row("v2v_impostor", "impostor_bootstrap_attempts", std::to_string(mImpostorBootstrapAttempts), "count", "Impostor unauthorized bootstrap attempts");
+            row("v2v_impostor", "impostor_bootstrap_rejected", std::to_string(mImpostorBootstrapRejected), "count", "Impostor bootstrap attempts rejected/timed out");
+            row("v2v_impostor", "impostor_bootstrap_granted", std::to_string(mImpostorBootstrapGranted), "count", "Impostor bootstrap attempts accepted (must be 0)");
+            row("v2v_impostor", "impostor_handover_granted", std::to_string(mImpostorHandoverGranted), "count", "Impostor handovers accepted (must be 0)");
+            row("v2v_impostor", "impostor_secure_data_sent", std::to_string(mImpostorSecureDataSent), "packets", "Impostor forged OT Secure_Data sent to RSUs");
+            row("v2v_impostor", "impostor_ot_rejected", std::to_string(mImpostorMarshalRejected), "packets", "Impostor forged OT Secure_Data rejected by OP-TEE TA");
+            row("v2v_impostor", "impostor_cloud_accepted", std::to_string(mImpostorCloudAccepted), "packets", "Impostor forged packets reaching Cloud (must be 0)");
+            row("v2v_impostor", "impostor_v2v_sent", std::to_string(mImpostorV2vSent), "packets", "Impostor spoofed V2V_Data packets sent");
+            row("v2v_impostor", "impostor_v2v_rejected", std::to_string(mImpostorV2vRejected), "packets", "Impostor V2V packets rejected by legitimate peers");
+            row("v2v_impostor", "impostor_v2v_accepted", std::to_string(mImpostorV2vAccepted), "packets", "Impostor V2V packets accepted (must be 0)");
+            row("v2v_impostor", "impostor_eavesdrop_attempts", std::to_string(mEavesdropAttempts), "packets", "Overheard V2V frames impostor attempted to decrypt");
+            row("v2v_impostor", "impostor_eavesdrop_succeeded", std::to_string(mEavesdropSucceeded), "packets", "V2V frames decrypted by impostor (must be 0)");
         }
     }
 
@@ -743,11 +892,11 @@ void BackhaulBroker::exportMetricsAndReport()
     {
         std::ofstream out(handoversPath);
         if (out) {
-            out << "handover_id,from_rsu,to_rsu,ctra_predict_time_s,ctra_accurate,prefetch_ready_time_s,"
+            out << "handover_id,vehicle,from_rsu,to_rsu,ctra_predict_time_s,ctra_accurate,prefetch_ready_time_s,"
                 << "nr_x2_handover_time_s,nr_from_gnb,nr_to_gnb,fwd_req_time_s,fwd_granted_time_s,"
                 << "prefetch_lead_time_ms,handover_e2e_delay_ms,handover_interruption_time_ms,handover_dist_m\n";
             for (const auto& h : mHandoverRecords) {
-                out << h.id << "," << h.fromRsu << "," << h.toRsu << ","
+                out << h.id << "," << h.vehicle << "," << h.fromRsu << "," << h.toRsu << ","
                     << fmt(h.ctraPredictTimeSec, 4) << "," << (h.ctraAccurate ? 1 : 0) << ","
                     << fmt(h.prefetchReadyTimeSec, 4) << ","
                     << fmt(h.nrX2HandoverTimeSec, 5) << "," << h.nrFromGnb << "," << h.nrToGnb << ","
@@ -762,10 +911,10 @@ void BackhaulBroker::exportMetricsAndReport()
     {
         std::ofstream out(packetsPath);
         if (out) {
-            out << "seq,tx_time_s,rsu_rx_time_s,cloud_rx_time_s,rsu,serving_gnb,"
+            out << "seq,vehicle,tx_time_s,rsu_rx_time_s,cloud_rx_time_s,rsu,serving_gnb,"
                 << "ot_bytes,it_json_bytes,nr_uplink_ms,rsu_ta_ms,e2e_latency_ms,jitter_ms\n";
             for (const auto& p : mPacketRecords) {
-                out << p.seq << "," << fmt(p.txTimeSec, 6) << "," << fmt(p.rsuRxTimeSec, 6) << ","
+                out << p.seq << "," << p.vehicle << "," << fmt(p.txTimeSec, 6) << "," << fmt(p.rsuRxTimeSec, 6) << ","
                     << fmt(p.cloudRxTimeSec, 6) << "," << p.rsu << "," << p.servingGnb << ","
                     << p.otBytes << "," << p.itJsonBytes << ","
                     << fmt(p.nrUplinkMs, 3) << "," << fmt(p.rsuTaMs, 3) << ","
@@ -822,6 +971,32 @@ void BackhaulBroker::exportMetricsAndReport()
     std::printf("    5G NR X2 Radio Handovers         : %zu\n", mNrHandovers.size());
     std::printf("    5G NR SINR / CQI (mean)          : DL=%.2f dB (CQI=%.2f) | UL=%.2f dB (CQI=%.2f)\n",
         sinrDlSt.mean, cqiDlSt.mean, sinrUlSt.mean, cqiUlSt.mean);
+    std::printf("  [Security & Cryptographic Latencies (mean / std / min / max)]\n");
+    std::printf("    Authentication Latency (ms)      : n=%-4zu mean=%7.3f  std=%7.3f  min=%7.3f  max=%7.3f\n",
+        authSum.count, authSum.meanMs(), authSum.stdMs(), authSum.minMs(), authSum.maxMs());
+    std::printf("    Group Key K_G Latency (ms)       : n=%-4zu mean=%7.3f  std=%7.3f  min=%7.3f  max=%7.3f\n",
+        gkSum.count, gkSum.meanMs(), gkSum.stdMs(), gkSum.minMs(), gkSum.maxMs());
+    std::printf("    ECDH Exchange Latency (ms)       : n=%-4zu mean=%7.3f  std=%7.3f  min=%7.3f  max=%7.3f\n",
+        ecdhExSum.count, ecdhExSum.meanMs(), ecdhExSum.stdMs(), ecdhExSum.minMs(), ecdhExSum.maxMs());
+    std::printf("    V2V Latency (ms)                 : n=%-4zu mean=%7.3f  std=%7.3f  min=%7.3f  max=%7.3f\n",
+        v2vSum.count, v2vSum.meanMs(), v2vSum.stdMs(), v2vSum.minMs(), v2vSum.maxMs());
+    std::printf("    ECDH Primitive (us)              : n=%-4zu mean=%7.3f  std=%7.3f  min=%7.3f  max=%7.3f\n",
+        ecdhCryptoSum.count, ecdhCryptoSum.meanUs, ecdhCryptoSum.stdUs, ecdhCryptoSum.minUs, ecdhCryptoSum.maxUs);
+    std::printf("    OTP Primitive (us)               : n=%-4zu mean=%7.3f  std=%7.3f  min=%7.3f  max=%7.3f\n",
+        otpSum.count, otpSum.meanUs, otpSum.stdUs, otpSum.minUs, otpSum.maxUs);
+    std::printf("    AES Encrypt Primitive (us)       : n=%-4zu mean=%7.3f  std=%7.3f  min=%7.3f  max=%7.3f\n",
+        aesEncSum.count, aesEncSum.meanUs, aesEncSum.stdUs, aesEncSum.minUs, aesEncSum.maxUs);
+    std::printf("    AES Decrypt Primitive (us)       : n=%-4zu mean=%7.3f  std=%7.3f  min=%7.3f  max=%7.3f\n",
+        aesDecSum.count, aesDecSum.meanUs, aesDecSum.stdUs, aesDecSum.minUs, aesDecSum.maxUs);
+    std::printf("  [3-Vehicle V2V & Impostor Resistance (%zu Legit + %zu Impostor)]\n",
+        mLegitVehicles.size(), mImpostors.size());
+    std::printf("    V2V Same-Segment Delivery        : %6.2f%%  (%ld / %ld same-seg pkts, failed=%ld, crossSegIsolated=%ld)\n",
+        v2vPdrPct, mV2vDelivered, v2vSameSegSent, mV2vSameSegmentFailed, mV2vCrossSegment);
+    std::printf("    Impostor Bootstrap / Handover    : bootRejected=%ld/%ld (granted=%ld), handoverGranted=%ld\n",
+        mImpostorBootstrapRejected, mImpostorBootstrapAttempts, mImpostorBootstrapGranted, mImpostorHandoverGranted);
+    std::printf("    Impostor Spoof & Eavesdrop       : OT=%ld (taRejected=%ld, cloud=%ld), V2V=%ld->acc=%ld, eavesdrop=%ld/%ld\n",
+        mImpostorSecureDataSent, mImpostorMarshalRejected, mImpostorCloudAccepted, mImpostorV2vSent, mImpostorV2vAccepted,
+        mEavesdropSucceeded, mEavesdropAttempts);
     std::printf("  [CSV Outputs]\n");
     std::printf("    Summary   : %s\n", summaryPath.c_str());
     std::printf("    Handovers : %s\n", handoversPath.c_str());

@@ -13,6 +13,7 @@
 
 #include "VehicleTeeService.h"
 #include "BackhaulBroker.h"
+#include "HandoverPayload.h"
 #include "MessageType.h"
 #include "Trace.h"
 #include <algorithm>
@@ -38,6 +39,8 @@ VehicleTeeService::~VehicleTeeService()
     cancelAndDelete(mReactiveForwardTimer);
     cancelAndDelete(mBootstrapTimeoutTimer);
     cancelAndDelete(mDataTimer);
+    cancelAndDelete(mV2vTimer);
+    cancelAndDelete(mImpostorTimer);
 }
 
 void VehicleTeeService::initialize(int stage)
@@ -63,6 +66,7 @@ void VehicleTeeService::initialize(int stage)
         mHandoverRadius = par("handoverRadius").doubleValue();
         mRadioDropRate = par("radioDropRate").doubleValue();
         mRadioCorruptRate = par("radioCorruptRate").doubleValue();
+        mIsImpostor = par("isImpostor").boolValue();
 
         mBootstrapDelaySignal = registerSignal("bootstrapDelay");
         mHandoverDelaySignal = registerSignal("handoverE2EDelayMs");
@@ -96,6 +100,8 @@ void VehicleTeeService::initialize(int stage)
         mReactiveForwardTimer = new omnetpp::cMessage("reactiveForwardReq");
         mBootstrapTimeoutTimer = new omnetpp::cMessage("bootstrapTimeout");
         mDataTimer = new omnetpp::cMessage("Secure_Data");
+        mV2vTimer = new omnetpp::cMessage("V2V_Data");
+        mImpostorTimer = new omnetpp::cMessage("impostorAttack");
         scheduleAt(omnetpp::simTime() + par("startDelay"), mStartTimer);
     }
 }
@@ -265,7 +271,7 @@ void VehicleTeeService::onNrServingCellChanged(int cellId)
         ++mNrRadioHandovers;
         emit(mNrRadioHandoversSignal, mNrRadioHandovers);
         if (mBroker) {
-            mBroker->recordNrRadioHandover(omnetpp::simTime().dbl(), mLastNrServingCellId, cellId);
+            mBroker->recordNrRadioHandover(mName, omnetpp::simTime().dbl(), mLastNrServingCellId, cellId);
         }
         char detail[128];
         std::snprintf(detail, sizeof(detail), "gNodeB macNodeId %d -> %d (5G NR X2 handover #%ld)",
@@ -302,7 +308,7 @@ void VehicleTeeService::startBootstrap()
         ++mPrefetchesCompleted;
         const double rttMs = (mPrefetchReadyAt - mPredictSentAt).dbl() * 1000.0;
         if (mBroker) {
-            mBroker->recordPrefetchReady(mPrefetchReadyAt.dbl(), targetRsu, rttMs);
+            mBroker->recordPrefetchReady(mName, mPrefetchReadyAt.dbl(), targetRsu, rttMs);
         }
         EV_INFO << mName << ": [CTRA pre-compute ready] keys for " << targetRsu
                 << " pre-computed in " << rttMs << " ms (holding keys until handover zone)\n";
@@ -320,8 +326,14 @@ void VehicleTeeService::startBootstrap()
         const double ms = (omnetpp::simTime() - mRequestSentAt).dbl() * 1000.0;
         emit(mHandoverDelaySignal, ms);
         if (mBroker) {
-            mBroker->recordHandoverComplete(omnetpp::simTime().dbl(), mHandoverFromRsu, result.rsu, ms,
-                isReactiveMode() ? 0.0 : mLastPrefetchLeadMs);
+            if (mIsImpostor) {
+                mBroker->recordImpostorHandoverGranted();
+            } else {
+                mBroker->recordHandoverComplete(mName, omnetpp::simTime().dbl(), mHandoverFromRsu, result.rsu, ms,
+                    isReactiveMode() ? 0.0 : mLastPrefetchLeadMs);
+                mBroker->recordAuthLatencyMs(result.authLatencyMs);
+                mBroker->recordGroupKeyLatencyMs(result.groupKeyLatencyMs);
+            }
         }
         mHandoverFromRsu.clear();
         mLastPrefetchLeadMs = -1.0;
@@ -334,10 +346,21 @@ void VehicleTeeService::startBootstrap()
         throw omnetpp::cRuntimeError("%s: bootstrap failed (%s)", mName.c_str(), reason.c_str());
     });
 
+    const VehicleTraits& traits = mAgent->session().traits();
+    if (mIsImpostor) {
+        mImpostorFakeKg = randomBytes(kGroupKeySize);
+        mImpostorFakeKdg = randomBytes(32);
+        mBroker->registerVehicle(mName, true, traits.authD);
+        mBroker->recordImpostorBootstrapAttempt();
+        // Impostor has NO Operator Activation_Request: launch OT bootstrap directly to test TA rejection
+        scheduleAt(omnetpp::simTime() + omnetpp::simtime_t(150, omnetpp::SIMTIME_MS), mBootstrapLaunchTimer);
+        return;
+    }
+
     // Phase A (IT Domain): Human Operator out-of-band sends Activation_Request(CY_g, t_0, t_f, UUID_d, SHA256(fw_d))
     // directly to the ESA -> encrypted Activation_Token delivered to firstRsu's TEE before OT bootstrap begins.
+    mBroker->registerVehicle(mName, false, traits.authD);
     const simtime_t now = SimTime::now();
-    const VehicleTraits& traits = mAgent->session().traits();
     mBroker->requestActivation(firstRsu, now, now + kActivationWindow, traits.uuid, traits.firmwareHash);
 
     // Allow Phase A backhaul delivery (Operator -> ESA -> RSU = 2 * backhaul latency) before Phase B starts over 5G NR
@@ -357,15 +380,28 @@ void VehicleTeeService::launchOtBootstrap()
         cancelEvent(mBootstrapTimeoutTimer);
         emit(mBootstrapDelaySignal, omnetpp::simTime() - mStartedAt);
         if (mBroker) {
-            mBroker->recordBootstrapTiming(mStartedAt.dbl(), omnetpp::simTime().dbl());
+            if (mIsImpostor) {
+                mBroker->recordImpostorBootstrapGranted();
+            } else {
+                mBroker->recordBootstrapTiming(mName, mStartedAt.dbl(), omnetpp::simTime().dbl());
+                mBroker->recordAuthLatencyMs(result.authLatencyMs);
+                mBroker->recordGroupKeyLatencyMs(result.groupKeyLatencyMs);
+                mBroker->recordEcdhExchangeMs(result.ecdhExchangeMs);
+            }
         }
         getParentModule()->bubble(("bootstrap OK: " + result.rsu).c_str());
-        if (!mDataTimer->isScheduled()) {
+        if (!mIsImpostor && !mDataTimer->isScheduled()) {
             scheduleAt(omnetpp::simTime() + par("dataInterval"), mDataTimer);
+        }
+        if (!mIsImpostor && par("v2vInterval").doubleValue() > 0.0 && !mV2vTimer->isScheduled()) {
+            scheduleAt(omnetpp::simTime() + par("v2vInterval"), mV2vTimer);
         }
     });
     if (!mReady && par("bootstrapTimeout").doubleValue() > 0.0 && !mBootstrapTimeoutTimer->isScheduled()) {
-        scheduleAt(omnetpp::simTime() + par("bootstrapTimeout"), mBootstrapTimeoutTimer);
+        const double timeoutSec = mIsImpostor
+            ? std::min(2.5, par("bootstrapTimeout").doubleValue())
+            : par("bootstrapTimeout").doubleValue();
+        scheduleAt(omnetpp::simTime() + omnetpp::SimTime(timeoutSec), mBootstrapTimeoutTimer);
     }
 }
 
@@ -382,7 +418,10 @@ void VehicleTeeService::launchRebootstrap()
         const double ms = (omnetpp::simTime() - mRequestSentAt).dbl() * 1000.0;
         emit(mHandoverDelaySignal, ms);
         if (mBroker) {
-            mBroker->recordHandoverComplete(omnetpp::simTime().dbl(), mHandoverFromRsu, result.rsu, ms, -1.0);
+            mBroker->recordHandoverComplete(mName, omnetpp::simTime().dbl(), mHandoverFromRsu, result.rsu, ms, -1.0);
+            mBroker->recordAuthLatencyMs(result.authLatencyMs);
+            mBroker->recordGroupKeyLatencyMs(result.groupKeyLatencyMs);
+            mBroker->recordEcdhExchangeMs(result.ecdhExchangeMs);
         }
         mHandoverFromRsu.clear();
         mRebootstrapTarget.clear();
@@ -390,7 +429,10 @@ void VehicleTeeService::launchRebootstrap()
         getParentModule()->bubble(("re-bootstrap: " + result.rsu).c_str());
     });
     if (!mReady && par("bootstrapTimeout").doubleValue() > 0.0 && !mBootstrapTimeoutTimer->isScheduled()) {
-        scheduleAt(omnetpp::simTime() + par("bootstrapTimeout"), mBootstrapTimeoutTimer);
+        const double timeoutSec = mIsImpostor
+            ? std::min(2.5, par("bootstrapTimeout").doubleValue())
+            : par("bootstrapTimeout").doubleValue();
+        scheduleAt(omnetpp::simTime() + omnetpp::SimTime(timeoutSec), mBootstrapTimeoutTimer);
     }
 }
 
@@ -451,7 +493,7 @@ void VehicleTeeService::checkPrediction()
             mFloodSentAt = omnetpp::simTime();
             const size_t flooded = mAgent->handover().requestFloodAllNeighbors();
             if (mBroker) {
-                mBroker->recordFloodEvent(mFloodSentAt.dbl(), current, flooded, dCurr);
+                mBroker->recordFloodEvent(mName, mFloodSentAt.dbl(), current, flooded, dCurr);
             }
             EV_INFO << mName << ": [Baseline 3 Naive Flood] exiting " << current
                     << " (d_curr=" << dCurr << " m) -> flooded ALL " << flooded << " neighbor RSUs\n";
@@ -481,7 +523,7 @@ void VehicleTeeService::checkPrediction()
     ++mPredictionsSent;
     emit(mCtraPredictionSignal, mPredictionsSent);
     if (mBroker) {
-        mBroker->recordCtraPrediction(mPredictSentAt.dbl(), current, pred->targetRsu, pred->currentDistance,
+        mBroker->recordCtraPrediction(mName, mPredictSentAt.dbl(), current, pred->targetRsu, pred->currentDistance,
             pred->minDistance, pred->timeToClosest);
     }
 
@@ -529,7 +571,7 @@ void VehicleTeeService::checkHandover()
         mRequestSentAt = omnetpp::simTime();
         const double distM = mPredictor.distanceToRsu(mRebootstrapTarget);
         if (mBroker) {
-            mBroker->recordHandoverRequest(mRequestSentAt.dbl(), mHandoverFromRsu, mRebootstrapTarget, distM);
+            mBroker->recordHandoverRequest(mName, mRequestSentAt.dbl(), mHandoverFromRsu, mRebootstrapTarget, distM);
         }
         EV_INFO << mName << ": [Baseline 1 Re-Bootstrap] entering " << mRebootstrapTarget
                 << " zone (dist=" << distM << " m) -> full Operator+ESA+OP-TEE re-bootstrap\n";
@@ -568,7 +610,7 @@ void VehicleTeeService::checkHandover()
         const std::string target = *targetOpt;
         const double distM = mPredictor.distanceToRsu(target);
         if (mBroker) {
-            mBroker->recordHandoverRequest(mRequestSentAt.dbl(), mHandoverFromRsu, target, distM);
+            mBroker->recordHandoverRequest(mName, mRequestSentAt.dbl(), mHandoverFromRsu, target, distM);
         }
         EV_INFO << mName << ": [Baseline 2 Reactive Secrecy Fwd] entering " << target
                 << " zone (dist=" << distM << " m) -> reactive Handover_Predict + Forwarding_Request\n";
@@ -610,7 +652,7 @@ void VehicleTeeService::checkHandover()
             mFloodSentAt = omnetpp::simTime();
             const size_t flooded = mAgent->handover().requestFloodAllNeighbors();
             if (mBroker) {
-                mBroker->recordFloodEvent(mFloodSentAt.dbl(), current, flooded, mPredictor.distanceToRsu(current));
+                mBroker->recordFloodEvent(mName, mFloodSentAt.dbl(), current, flooded, mPredictor.distanceToRsu(current));
             }
         }
         mLastPrefetchLeadMs = (mFloodSentAt > omnetpp::SimTime::ZERO)
@@ -623,7 +665,7 @@ void VehicleTeeService::checkHandover()
         mRequestSentAt = omnetpp::simTime();
         mLastRetryAt = mRequestSentAt;
         if (mBroker) {
-            mBroker->recordHandoverRequest(mRequestSentAt.dbl(), mHandoverFromRsu, target, distM);
+            mBroker->recordHandoverRequest(mName, mRequestSentAt.dbl(), mHandoverFromRsu, target, distM);
         }
         EV_INFO << mName << ": [Baseline 3 Naive Flood] entering " << target
                 << " zone (dist=" << distM << " m) -> Forwarding_Request (flood_lead=" << mLastPrefetchLeadMs << " ms)\n";
@@ -668,7 +710,7 @@ void VehicleTeeService::checkHandover()
         mRequestSentAt = omnetpp::simTime();
         mLastRetryAt = mRequestSentAt;
         if (mBroker) {
-            mBroker->recordHandoverRequest(mRequestSentAt.dbl(), mHandoverFromRsu, target, distM);
+            mBroker->recordHandoverRequest(mName, mRequestSentAt.dbl(), mHandoverFromRsu, target, distM);
         }
         mAgent->handover().requestForwarding();
     }
@@ -683,8 +725,15 @@ void VehicleTeeService::socketDataArrived(inet::UdpSocket*, inet::Packet* packet
     try {
         const auto chunk = packet->peekDataAsBytes();
         const Bytes wire = chunk->getBytes();
-        mAgent->indicate(deserialize(wire));
-        checkHandover();
+        const ProtocolMsg msg = deserialize(wire);
+        if (msg.getType() == V2V_Data) {
+            handleV2vData(msg);
+            return;
+        }
+        if (msg.getDestination() == mName || msg.getDestination().empty()) {
+            mAgent->indicate(msg);
+            checkHandover();
+        }
     } catch (const std::runtime_error& e) {
         EV_ERROR << mName << ": 5G NR UDP frame dropped: " << e.what() << "\n";
     }
@@ -712,6 +761,20 @@ void VehicleTeeService::handleMessage(omnetpp::cMessage* msg)
         sendReactiveForwardingRequest();
     } else if (msg == mBootstrapTimeoutTimer) {
         if (!mReady) {
+            if (mIsImpostor) {
+                if (mBroker) {
+                    mBroker->recordImpostorBootstrapRejected();
+                }
+                if (mBroker && mBroker->quietTrace()) {
+                    std::printf("[EVAL t=%.3fs] %s: Impostor bootstrap rejected/timed out as expected -> starting OT/V2V spoof probes\n",
+                        omnetpp::simTime().dbl(), mName.c_str());
+                    std::fflush(stdout);
+                }
+                if (!mImpostorTimer->isScheduled()) {
+                    scheduleAt(omnetpp::simTime() + par("impostorAttackInterval"), mImpostorTimer);
+                }
+                return;
+            }
             const std::string target = mRebootstrapping ? mRebootstrapTarget : par("firstRsu").stdstringValue();
             throw omnetpp::cRuntimeError(
                 "%s: %s failed (timed out after %.1f s with %s; sent=%d, received=%d)",
@@ -727,6 +790,16 @@ void VehicleTeeService::handleMessage(omnetpp::cMessage* msg)
             sendSecureData();
         }
         scheduleAt(omnetpp::simTime() + par("dataInterval"), mDataTimer);
+    } else if (msg == mV2vTimer) {
+        if (mReady && !mIsImpostor) {
+            sendV2vData();
+        }
+        scheduleAt(omnetpp::simTime() + par("v2vInterval"), mV2vTimer);
+    } else if (msg == mImpostorTimer) {
+        if (mIsImpostor && !mReady) {
+            sendImpostorAttack();
+        }
+        scheduleAt(omnetpp::simTime() + par("impostorAttackInterval"), mImpostorTimer);
     } else if (!msg->isSelfMessage()) {
         mSocket.processMessage(msg);
     } else {
@@ -773,11 +846,219 @@ void VehicleTeeService::sendRadio(const ProtocolMsg& msg)
     }
     const Bytes wire = serialize(out);
     if (mBroker) {
-        mBroker->recordVehicleTx(static_cast<MessageType>(out.getType()), wire.size(), mLastNrServingCellId);
+        mBroker->recordVehicleTx(mName, static_cast<MessageType>(out.getType()), wire.size(), mLastNrServingCellId);
     }
     auto* pkt = new inet::Packet(messageTypeName(out.getType()));
     pkt->insertAtBack(inet::makeShared<inet::BytesChunk>(wire));
     mSocket.sendTo(pkt, destAddr, mDestPort);
+}
+
+std::vector<std::string> VehicleTeeService::discoverLegitPeers() const
+{
+    std::vector<std::string> peers;
+    omnetpp::cModule* sys = getSimulation()->getSystemModule();
+    for (int i = 0; ; ++i) {
+        omnetpp::cModule* node = sys->getSubmodule("node", i);
+        if (!node) {
+            break;
+        }
+        const std::string nodeName = node->getFullName();
+        if (nodeName == mName) {
+            continue;
+        }
+        if (omnetpp::cModule* app = node->getSubmodule("app", 0)) {
+            if (!app->hasPar("isImpostor") || !app->par("isImpostor").boolValue()) {
+                peers.push_back(nodeName);
+            }
+        }
+    }
+    return peers;
+}
+
+std::vector<std::string> VehicleTeeService::discoverImpostors() const
+{
+    std::vector<std::string> impostors;
+    omnetpp::cModule* sys = getSimulation()->getSystemModule();
+    for (int i = 0; ; ++i) {
+        omnetpp::cModule* node = sys->getSubmodule("node", i);
+        if (!node) {
+            break;
+        }
+        if (omnetpp::cModule* app = node->getSubmodule("app", 0)) {
+            if (app->hasPar("isImpostor") && app->par("isImpostor").boolValue()) {
+                impostors.push_back(node->getFullName());
+            }
+        }
+    }
+    return impostors;
+}
+
+void VehicleTeeService::sendV2vData()
+{
+    if (!mAgent || !mAgent->session().isActivated()) {
+        return;
+    }
+    const auto peers = discoverLegitPeers();
+    if (peers.empty()) {
+        return;
+    }
+    const std::string& peer = peers[mV2vPeerIdx % peers.size()];
+    ++mV2vPeerIdx;
+
+    SmartData d;
+    d.location = static_cast<uint32_t>(std::max(0.0, positionX()));
+    d.timing = static_cast<uint64_t>(omnetpp::simTime().inUnit(omnetpp::SIMTIME_NS));
+    d.metadata = ++mV2vSeq;
+    d.value = randomBytes(static_cast<size_t>(par("v2vDataSize").intValue()));
+    d.authD = mAgent->session().traits().authD;
+
+    const Bytes cipher = sealV2vData(d, mAgent->session().groupKey());
+    if (cipher.empty()) {
+        return;
+    }
+    if (mRadioDropRate > 0.0 && dblrand() < mRadioDropRate) {
+        ++mRadioDropped;
+        if (mBroker) {
+            mBroker->recordV2vSent();
+        }
+        return;
+    }
+
+    ProtocolMsg msg;
+    msg.setType(V2V_Data);
+    msg.setSender(mName);
+    msg.setDestination(peer);
+    msg.setVehicle(mAgent->session().currentRsu()); // RSU segment tag for cross-segment isolation verification
+    msg.setPayloadBytes(cipher);
+    const Bytes wire = serialize(msg);
+
+    if (mBroker) {
+        mBroker->recordV2vSent();
+    }
+
+    auto* pkt = new inet::Packet("V2V_Data");
+    pkt->insertAtBack(inet::makeShared<inet::BytesChunk>(wire));
+    const inet::L3Address rsuAddr = resolveRsuAddress(mAgent->session().currentRsu());
+    mSocket.sendTo(pkt, rsuAddr, mDestPort);
+
+    // Wireless V2V broadcast medium: impostors overhear the V2V frame over 5G NR Uu too
+    for (const std::string& imp : discoverImpostors()) {
+        ProtocolMsg eavesMsg = msg;
+        eavesMsg.setDestination(imp);
+        auto* eavesPkt = new inet::Packet("V2V_Data");
+        eavesPkt->insertAtBack(inet::makeShared<inet::BytesChunk>(serialize(eavesMsg)));
+        mSocket.sendTo(eavesPkt, rsuAddr, mDestPort);
+    }
+}
+
+void VehicleTeeService::handleV2vData(const ProtocolMsg& msg)
+{
+    if (mIsImpostor) {
+        // Impostor attempts to decrypt overheard V2V frame using its own fake K_G
+        const auto opened = openV2vData(getPayload(msg), mImpostorFakeKg);
+        if (mBroker) {
+            mBroker->recordEavesdropAttempt(opened.has_value());
+        }
+        return;
+    }
+    if (!mReady || !mAgent || !mAgent->session().isActivated() || msg.getDestination() != mName) {
+        return;
+    }
+
+    const auto opened = openV2vData(getPayload(msg), mAgent->session().groupKey());
+    if (mBroker && mBroker->isImpostor(msg.getSender())) {
+        if (opened) {
+            mBroker->recordImpostorV2vAccepted();
+        } else {
+            mBroker->recordImpostorV2vRejected();
+        }
+        return;
+    }
+
+    if (!opened) {
+        // If sender and receiver are on different RSUs, K_G_i != K_G_j isolation is expected!
+        if (!msg.getVehicle().empty() && msg.getVehicle() != mAgent->session().currentRsu()) {
+            if (mBroker) {
+                mBroker->recordV2vCrossSegment();
+            }
+        } else if (mBroker) {
+            mBroker->recordV2vSameSegmentFailed();
+        }
+        return;
+    }
+
+    const int64_t rxNs = omnetpp::simTime().inUnit(omnetpp::SIMTIME_NS);
+    const double latencyMs = std::max(0.0, static_cast<double>(rxNs - static_cast<int64_t>(opened->timing)) / 1e6);
+    if (mBroker) {
+        mBroker->recordV2vDelivered(latencyMs);
+    }
+}
+
+void VehicleTeeService::sendImpostorAttack()
+{
+    if (!mAgent || !mBroker) {
+        return;
+    }
+    updateKinematics();
+
+    // Pick closest RSU as attack target
+    std::string targetRsu = par("firstRsu").stdstringValue();
+    double bestDist = std::numeric_limits<double>::infinity();
+    for (const auto& [rsuName, _] : mRsuAddresses) {
+        const double d = mPredictor.distanceToRsu(rsuName);
+        if (d < bestDist) {
+            bestDist = d;
+            targetRsu = rsuName;
+        }
+    }
+
+    // 1. Forged OT Secure_Data to closest RSU OP-TEE TA
+    SmartData forgedOt;
+    forgedOt.location = static_cast<uint32_t>(std::max(0.0, positionX()));
+    forgedOt.timing = static_cast<uint64_t>(omnetpp::simTime().inUnit(omnetpp::SIMTIME_NS));
+    forgedOt.metadata = 666;
+    forgedOt.value = randomBytes(static_cast<size_t>(par("dataSize").intValue()));
+    forgedOt.authD = mAgent->session().traits().authD;
+    const DataMessage sealed = sealSmartData(forgedOt, mImpostorFakeKg, mImpostorFakeKdg,
+        omnetpp::simTime().inUnit(omnetpp::SIMTIME_NS));
+    SecureDataPayload otPkt{ Secure_Data, sealed.sealedData, sealed.authD, sealed.otp };
+    ProtocolMsg otMsg;
+    otMsg.setType(Secure_Data);
+    otMsg.setSender(mName);
+    otMsg.setDestination(targetRsu);
+    otMsg.setPayloadBytes(pack(otPkt));
+    sendRadio(otMsg);
+
+    // 2. Forged Forwarding_Request to closest RSU OP-TEE TA
+    ForwardingRequestPayload fwdPkt{ Forwarding_Request, sha256(mImpostorFakeKg), Block{} };
+    ProtocolMsg fwdMsg;
+    fwdMsg.setType(Forwarding_Request);
+    fwdMsg.setSender(mName);
+    fwdMsg.setDestination(targetRsu);
+    fwdMsg.setPayloadBytes(pack(fwdPkt));
+    sendRadio(fwdMsg);
+
+    // 3. Spoofed V2V_Data to each legitimate vehicle
+    for (const std::string& peer : discoverLegitPeers()) {
+        SmartData forgedV2v;
+        forgedV2v.location = 999;
+        forgedV2v.timing = static_cast<uint64_t>(omnetpp::simTime().inUnit(omnetpp::SIMTIME_NS));
+        forgedV2v.metadata = 999;
+        forgedV2v.value = randomBytes(static_cast<size_t>(par("v2vDataSize").intValue()));
+        forgedV2v.authD = mAgent->session().traits().authD;
+        const Bytes badCipher = sealV2vData(forgedV2v, mImpostorFakeKg);
+        ProtocolMsg v2vMsg;
+        v2vMsg.setType(V2V_Data);
+        v2vMsg.setSender(mName);
+        v2vMsg.setDestination(peer);
+        v2vMsg.setVehicle(targetRsu);
+        v2vMsg.setPayloadBytes(badCipher);
+        const Bytes wire = serialize(v2vMsg);
+        mBroker->recordImpostorTx(V2V_Data);
+        auto* pkt = new inet::Packet("V2V_Data");
+        pkt->insertAtBack(inet::makeShared<inet::BytesChunk>(wire));
+        mSocket.sendTo(pkt, resolveRsuAddress(targetRsu), mDestPort);
+    }
 }
 
 double VehicleTeeService::positionX() const

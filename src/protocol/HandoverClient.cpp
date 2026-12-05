@@ -123,6 +123,10 @@ void HandoverClient::requestForwarding()
     m.type = Forwarding_Request;
     m.auth = mPending->keys.auth;
     m.otp = forwardingOtp(mPending->keys, t);
+    if (!mPending->requested) {
+        mPending->firstReqSim = SimTime::now();
+        mPending->firstReqWall = std::chrono::steady_clock::now();
+    }
     mPending->otp = m.otp;
     mPending->slot = t;
     mPending->requested = true;
@@ -205,8 +209,16 @@ void HandoverClient::onForwardingGranted(const ProtocolMsg& received)
     // Switch active RSU session to G_{i+2}
     const Bytes kDh = mPending->keys.kDh;
     const uint64_t nextAuthSlot = mPending->slot;
+    const simtime_t reqSim = mPending->firstReqSim;
+    const auto reqWall = mPending->firstReqWall;
     mSession.activateWithRsu(received.getSender(), m.kG, kDh, nextAuthSlot);
     mSession.setNeighborRsus(m.nextRsus);
+    const simtime_t doneSim = SimTime::now();
+    const auto doneWall = std::chrono::steady_clock::now();
+    const int64_t dNs = (doneSim - reqSim).ns();
+    const double elapsedMs = (dNs > 0)
+        ? (static_cast<double>(dNs) / 1e6)
+        : std::chrono::duration<double, std::milli>(doneWall - reqWall).count();
     mPending.reset();
     mFlooded.clear();
 
@@ -221,6 +233,8 @@ void HandoverClient::onForwardingGranted(const ProtocolMsg& received)
         result.kDg = mSession.kDg();
         result.kG = mSession.groupKey();
         result.authD = mSession.traits().authD;
+        result.authLatencyMs = elapsedMs;
+        result.groupKeyLatencyMs = elapsedMs;
         mOnHandoverCompleted(result);
     }
 }

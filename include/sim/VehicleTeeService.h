@@ -56,6 +56,11 @@ class VehicleTeeService : public omnetpp::cSimpleModule, public inet::UdpSocket:
         void launchOtBootstrap();
         void launchRebootstrap();
         void sendReactiveForwardingRequest();
+        void sendV2vData();
+        void sendImpostorAttack();
+        void handleV2vData(const ProtocolMsg& msg);
+        std::vector<std::string> discoverLegitPeers() const;
+        std::vector<std::string> discoverImpostors() const;
         bool isRebootstrapMode() const { return mHandoverMode == "rebootstrap"; }
         bool isReactiveMode() const { return mHandoverMode == "reactive_secrecy_forwarding"; }
         bool isFloodingMode() const { return mHandoverMode == "flooding_secrecy_forwarding"; }
@@ -81,6 +86,8 @@ class VehicleTeeService : public omnetpp::cSimpleModule, public inet::UdpSocket:
         omnetpp::cMessage* mReactiveForwardTimer = nullptr;
         omnetpp::cMessage* mBootstrapTimeoutTimer = nullptr;
         omnetpp::cMessage* mDataTimer = nullptr;
+        omnetpp::cMessage* mV2vTimer = nullptr;
+        omnetpp::cMessage* mImpostorTimer = nullptr;
         std::string mHandoverMode = "secrecy_forwarding";
         bool mEnableCtra = true;
         double mPredictionHorizon = 8.0;
@@ -89,6 +96,11 @@ class VehicleTeeService : public omnetpp::cSimpleModule, public inet::UdpSocket:
         double mHandoverRadius = 160.0;
         double mRadioDropRate = 0.0;
         double mRadioCorruptRate = 0.0;
+        bool mIsImpostor = false;
+        Bytes mImpostorFakeKg;
+        Bytes mImpostorFakeKdg;
+        uint32_t mV2vSeq = 0;
+        size_t mV2vPeerIdx = 0;
         bool mReady = false;
         bool mRebootstrapping = false;
         bool mReactiveInFlight = false;

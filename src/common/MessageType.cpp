@@ -21,6 +21,7 @@ const char* messageTypeName(int type)
         case Forwarding_Granted:  return "Forwarding_Granted";
         case Secure_Data:         return "Secure_Data";
         case Handover_Predict:    return "Handover_Predict";
+        case V2V_Data:            return "V2V_Data";
         default:                  return "?";
     }
 }

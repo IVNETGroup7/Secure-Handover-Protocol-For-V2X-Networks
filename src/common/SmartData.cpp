@@ -166,6 +166,33 @@ DataMessage sealSmartData(const SmartData& data, const Bytes& kG, const Bytes& k
     message.otp = dataOtp(kDg, data.authD, dataOtpSlot(nowNs), message.sealedData);
     return message;
 }
+
+Bytes sealV2vData(const SmartData& data, const Bytes& kG)
+{
+    if (data.value.size() > kMaxSmartDataValue) {
+        throw std::runtime_error("SmartData: value larger than " + std::to_string(kMaxSmartDataValue) + " bytes");
+    }
+    if (kG.size() != 16 && kG.size() != 32) {
+        return {};
+    }
+    return aesGcmEncrypt(kG, packSmartData(data));
+}
+
+std::optional<SmartData> openV2vData(const Bytes& cipherPayload, const Bytes& kG)
+{
+    if (kG.size() != 16 && kG.size() != 32) {
+        return std::nullopt;
+    }
+    const auto plain = aesGcmDecrypt(kG, cipherPayload);
+    if (!plain) {
+        return std::nullopt;
+    }
+    try {
+        return unpackSmartData(*plain);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
 #endif
 
 #ifndef __OPTEE_TA__

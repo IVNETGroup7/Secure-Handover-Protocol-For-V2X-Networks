@@ -29,8 +29,9 @@ enum MessageType
     Forwarding_Granted  = 19,
     Handover_Predict    = 21,
 
-    // Authenticated Data Plane (OT -> RSU TA -> Cloud IT)
+    // Authenticated Data Plane (OT -> RSU TA -> Cloud IT) & V2V Group Plane (Vehicle <-> Vehicle)
     Secure_Data         = 20,
+    V2V_Data            = 22,
 };
 
 const char* messageTypeName(int type);

@@ -1,4 +1,5 @@
 #include "Otp.h"
+#include "CryptoMetrics.h"
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
@@ -92,6 +93,7 @@ void setOtpAlgorithm(OtpAlgo algo)
 Block computeOtp(const Bytes& key32, OtpPurpose purpose, const Block& nonce, const Bytes& m, OtpAlgo algo)
 {
     if (algo == OtpAlgo::Ascon) {
+        ScopedCryptoTimer timer(&CryptoMetrics::recordOtpUs);
         const ScopedAsconKey key(key32, purpose);
         return computeAsconOtp(key.key, nonce, m);
     }

@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- node[0] traverses the 4 edges of the Manhattan grid:
-     West edge (rsu[0]) -> North edge (rsu[1]) -> East edge (rsu[2]) -> South edge (rsu[3]) -->
+<!-- 3 vehicles traverse the 4 edges of the 400 x 400 m Manhattan grid:
+       v0 -> node[0] (Legitimate vehicle #1)
+       v1 -> node[1] (Legitimate vehicle #2, group V2V peer with node[0])
+       v2 -> node[2] (Unauthorized impostor vehicle attempting bootstrap, OT, handover & V2V attacks)
+     Route: West edge (rsu[0]) -> North edge (rsu[1]) -> East edge (rsu[2]) -> South edge (rsu[3]) -->
 <routes>
     <vType id="car" accel="3.0" decel="4.5" sigma="0" length="4.5" maxSpeed="20" speedFactor="1" speedDev="0"/>
     <route id="manhattan_loop" edges="w_0 w_1 n_0 n_1 e_0 e_1 s_0 s_1"/>
-    <vehicle id="v0" type="car" route="manhattan_loop" depart="0.00" departPos="60" departLane="0" departSpeed="20"/>
+    <vehicle id="v0" type="car" route="manhattan_loop" depart="0.00" departPos="85" departLane="0" departSpeed="20"/>
+    <vehicle id="v1" type="car" route="manhattan_loop" depart="0.00" departPos="25" departLane="0" departSpeed="20"/>
+    <vehicle id="v2" type="car" route="manhattan_loop" depart="0.00" departPos="0"  departLane="0" departSpeed="20"/>
 </routes>

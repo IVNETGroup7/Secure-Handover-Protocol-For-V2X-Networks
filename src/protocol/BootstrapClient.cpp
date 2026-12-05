@@ -46,6 +46,8 @@ void BootstrapClient::start(BootstrapCallback onCompleted)
     }
     if (!mStarted) {
         mStarted = true;
+        mBootStartSim = SimTime::now();
+        mBootStartWall = std::chrono::steady_clock::now();
         ptpRequest();
     }
 }
@@ -65,6 +67,8 @@ void BootstrapClient::restartForRsu(const std::string& targetRsu, BootstrapCallb
     mKde.clear();
     mConfig.targetRsu = targetRsu;
     mStarted = true;
+    mBootStartSim = SimTime::now();
+    mBootStartWall = std::chrono::steady_clock::now();
     ptpRequest();
 }
 
@@ -133,6 +137,8 @@ void BootstrapClient::ecdhRequest(const ProtocolMsg& received)
     m.type = ECDH_Request;
     m.publicKey = publicKeyDer(key.get());
 
+    mEcdhReqSim = SimTime::now();
+    mEcdhReqWall = std::chrono::steady_clock::now();
     mSession.send(ECDH_Request, received.getSender(), received.getAckNum(), received.getSeqNum() + 1, "", pack(m));
 }
 
@@ -146,6 +152,8 @@ void BootstrapClient::authRequest(const ProtocolMsg& received)
     }
 
     mPendingKdg = ecdh(mSession.ecdhKey(), publicKeyFromDer(response.publicKey).get());
+    mEcdhDoneSim = SimTime::now();
+    mEcdhDoneWall = std::chrono::steady_clock::now();
     printKeep("K_dg", mPendingKdg);
 
     // Step 6: compute OTP_dt = MAC(K_dg, Auth_d xor t, m); send ONLY OTP_dt (never Auth_d)
@@ -160,6 +168,8 @@ void BootstrapClient::authRequest(const ProtocolMsg& received)
     printDetail("t = " + std::to_string(t) + " (slots of " + std::to_string(kOtpTimeStep) + " s), Auth_d xor t = "
         + toHex(nonce.data(), nonce.size()));
 
+    mAuthReqSim = SimTime::now();
+    mAuthReqWall = std::chrono::steady_clock::now();
     mSession.send(Auth_Request, received.getSender(), received.getAckNum(), received.getSeqNum() + 1, "", pack(otp));
 }
 
@@ -230,6 +240,8 @@ void BootstrapClient::saveVehicle(const ProtocolMsg& received)
     mEsaPublicKey = m.esaPublicKey;
     mSession.activateWithRsu(received.getSender(), m.kG, mPendingKdg, mOtpSlot);
     mSession.setNeighborRsus(m.nextRsus);
+    mGroupKeySim = SimTime::now();
+    mGroupKeyWall = std::chrono::steady_clock::now();
     printKeep("K_g", m.kG);
     printDetail("t_i = " + std::to_string(mOtpSlot) + " (slot of Auth_Request OTP_dt)");
 
@@ -276,6 +288,18 @@ void BootstrapClient::active01(const ProtocolMsg& received)
         result.authD = mSession.traits().authD;
         result.authReqOtp = mAuthReqOtp;
         result.activeOtp = mActiveOtp;
+        auto spanMs = [](simtime_t a, simtime_t b,
+                         std::chrono::steady_clock::time_point wa,
+                         std::chrono::steady_clock::time_point wb) -> double {
+            const int64_t dNs = (b - a).ns();
+            if (dNs > 0) {
+                return static_cast<double>(dNs) / 1e6;
+            }
+            return std::chrono::duration<double, std::milli>(wb - wa).count();
+        };
+        result.ecdhExchangeMs = spanMs(mEcdhReqSim, mEcdhDoneSim, mEcdhReqWall, mEcdhDoneWall);
+        result.authLatencyMs = spanMs(mAuthReqSim, mGroupKeySim, mAuthReqWall, mGroupKeyWall);
+        result.groupKeyLatencyMs = spanMs(mBootStartSim, mGroupKeySim, mBootStartWall, mGroupKeyWall);
         mOnCompleted(result);
     }
 }

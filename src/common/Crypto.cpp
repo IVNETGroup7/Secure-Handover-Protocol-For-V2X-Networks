@@ -1,4 +1,5 @@
 #include "Crypto.h"
+#include "CryptoMetrics.h"
 #include <openssl/bio.h>
 #include <openssl/bn.h>
 #include <openssl/err.h>
@@ -27,6 +28,7 @@ Sha256 sha256(const Bytes& data)
 
 Bytes aes256Encrypt(const Sha256& key, const Bytes& data)
 {
+    ScopedCryptoTimer timer(&CryptoMetrics::recordAesEncryptUs);
     std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
     check(ctx != nullptr, "EVP_CIPHER_CTX_new");
     check(EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_ecb(), nullptr, key.data(), nullptr) == 1, "EVP_EncryptInit_ex");
@@ -56,6 +58,7 @@ static const EVP_CIPHER* aesGcm(const Bytes& key)
 
 Bytes aesGcmEncrypt(const Bytes& key, const Bytes& plaintext)
 {
+    ScopedCryptoTimer timer(&CryptoMetrics::recordAesEncryptUs);
     const EVP_CIPHER* cipher = aesGcm(key);
     Bytes sealed = randomBytes(kGcmNonceSize);
 
@@ -76,6 +79,7 @@ Bytes aesGcmEncrypt(const Bytes& key, const Bytes& plaintext)
 
 std::optional<Bytes> aesGcmDecrypt(const Bytes& key, const Bytes& sealed)
 {
+    ScopedCryptoTimer timer(&CryptoMetrics::recordAesDecryptUs);
     const EVP_CIPHER* cipher = aesGcm(key);
     if (sealed.size() < kGcmNonceSize + kGcmTagSize) {
         return std::nullopt;
@@ -269,6 +273,7 @@ std::optional<Bytes> base64Decode(const std::string& text)
 
 Block poly1305Aes(const Bytes& key, const Block& nonce, const Bytes& m)
 {
+    ScopedCryptoTimer timer(&CryptoMetrics::recordOtpUs);
     if (key.size() != 32) {
         throw std::runtime_error("Poly1305-AES needs a 32-byte key (got " + std::to_string(key.size()) + ")");
     }
@@ -328,6 +333,7 @@ std::shared_ptr<EVP_PKEY> publicKeyFromDer(const Bytes& der)
 
 Bytes ecdh(EVP_PKEY* privateKey, EVP_PKEY* peerPublicKey)
 {
+    ScopedCryptoTimer timer(&CryptoMetrics::recordEcdhUs);
     std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)> ctx(EVP_PKEY_CTX_new(privateKey, nullptr), EVP_PKEY_CTX_free);
     check(ctx != nullptr, "EVP_PKEY_CTX_new");
     check(EVP_PKEY_derive_init(ctx.get()) == 1, "EVP_PKEY_derive_init");

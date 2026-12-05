@@ -12,6 +12,7 @@
 #include "Crypto.h"
 #include "SimTime.h"
 #include "VehicleSession.h"
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -28,6 +29,9 @@ struct BootstrapResult
     Bytes authD;        // Auth_d: vehicle identity authenticator carried by telemetry packets
     Block authReqOtp{}; // Step 6 OTP_dt sent in Auth_Request
     Block activeOtp{};  // Step 10 fresh OTP_dt generated for Active_01 (distinct from authReqOtp)
+    double ecdhExchangeMs = 0.0;    // ECDH_Request -> ECDH_Response + K_dg derived
+    double authLatencyMs = 0.0;     // Auth_Request -> Auth_Granted verified
+    double groupKeyLatencyMs = 0.0; // OT bootstrap start -> verified K_g installed
 };
 
 using BootstrapCallback = std::function<void(const BootstrapResult&)>;
@@ -76,6 +80,17 @@ class BootstrapClient
         simtime_t mPtpT1;
         simtime_t mPtpT2;
         simtime_t mPtpT3;
+
+        simtime_t mBootStartSim;
+        simtime_t mEcdhReqSim;
+        simtime_t mEcdhDoneSim;
+        simtime_t mAuthReqSim;
+        simtime_t mGroupKeySim;
+        std::chrono::steady_clock::time_point mBootStartWall{};
+        std::chrono::steady_clock::time_point mEcdhReqWall{};
+        std::chrono::steady_clock::time_point mEcdhDoneWall{};
+        std::chrono::steady_clock::time_point mAuthReqWall{};
+        std::chrono::steady_clock::time_point mGroupKeyWall{};
 
         Bytes mPendingKdg;
         Block mAuthReqOtp{};

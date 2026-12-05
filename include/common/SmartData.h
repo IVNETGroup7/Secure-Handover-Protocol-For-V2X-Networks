@@ -52,6 +52,12 @@ Block dataOtp(const Bytes& kDg, const Bytes& authD, uint64_t slot, const Bytes& 
 // vehicle: the OT packet of "data", at time "nowNs" (its PTP-synchronized clock)
 DataMessage sealSmartData(const SmartData& data, const Bytes& kG, const Bytes& kDg, int64_t nowNs);
 
+#ifndef __OPTEE_TA__
+// V2V group peer communication under segment group key K_G (AES-128-GCM authenticated encryption)
+Bytes sealV2vData(const SmartData& data, const Bytes& kG);
+std::optional<SmartData> openV2vData(const Bytes& cipherPayload, const Bytes& kG);
+#endif
+
 // M = { Secure_Data, AES(K_G, Data), Auth_d, OTP_dt }
 struct SecureDataPayload
 {

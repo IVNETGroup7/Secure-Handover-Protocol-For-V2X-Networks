@@ -6,6 +6,7 @@
 // and the V2X academic evaluation metrics collector + CSV exporter.
 
 #include "Crypto.h"
+#include "CryptoMetrics.h"
 #include "ExternalSecurityAgent.h"
 #include "HumanOperator.h"
 #include "MessageType.h"
@@ -21,6 +22,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -71,21 +73,49 @@ class BackhaulBroker : public omnetpp::cSimpleModule
         // =====================================================================
         void setHilMode(bool hil) { mHilMode = mHilMode || hil; }
         void setHandoverMode(const std::string& mode) { mHandoverMode = mode; }
-        void recordVehicleTx(MessageType type, size_t wireBytes, int servingGnbId);
-        void recordBootstrapTiming(double startSec, double readySec);
-        void recordCtraPrediction(double tSec, const std::string& fromRsu, const std::string& predictedRsu,
-            double currDistM, double minDistM, double ttcSec);
-        void recordFloodEvent(double tSec, const std::string& fromRsu, size_t neighborsNotified, double currDistM);
-        void recordPrefetchReady(double tSec, const std::string& targetRsu, double rttMs);
-        void recordHandoverRequest(double tSec, const std::string& fromRsu, const std::string& targetRsu,
-            double distM);
-        void recordHandoverComplete(double tSec, const std::string& fromRsu, const std::string& targetRsu,
-            double e2eDelayMs, double leadTimeMs);
-        void recordNrRadioHandover(double tSec, int fromGnb, int toGnb);
+
+        // Multi-vehicle fleet: legitimate vehicles and unauthorized impostors (Auth_d -> vehicle for Cloud attribution)
+        void registerVehicle(const std::string& vehicle, bool impostor, const Bytes& authD);
+        bool isImpostor(const std::string& vehicle) const { return mImpostors.count(vehicle) != 0; }
+
+        void recordVehicleTx(const std::string& vehicle, MessageType type, size_t wireBytes, int servingGnbId);
+        void recordBootstrapTiming(const std::string& vehicle, double startSec, double readySec);
+        void recordCtraPrediction(const std::string& vehicle, double tSec, const std::string& fromRsu,
+            const std::string& predictedRsu, double currDistM, double minDistM, double ttcSec);
+        void recordFloodEvent(const std::string& vehicle, double tSec, const std::string& fromRsu,
+            size_t neighborsNotified, double currDistM);
+        void recordPrefetchReady(const std::string& vehicle, double tSec, const std::string& targetRsu, double rttMs);
+        void recordHandoverRequest(const std::string& vehicle, double tSec, const std::string& fromRsu,
+            const std::string& targetRsu, double distM);
+        void recordHandoverComplete(const std::string& vehicle, double tSec, const std::string& fromRsu,
+            const std::string& targetRsu, double e2eDelayMs, double leadTimeMs);
+        void recordNrRadioHandover(const std::string& vehicle, double tSec, int fromGnb, int toGnb);
         void recordNrRadioSample(double sinrDlDb, double sinrUlDb, double cqiDl, double cqiUl);
-        void recordRsuSecureDataRx(const std::string& rsuName, int64_t rsuRxNs, size_t wireBytes);
+        void recordRsuSecureDataRx(const std::string& rsuName, const std::string& sender, int64_t rsuRxNs,
+            size_t wireBytes);
         void recordRsuMarshalRefused(const std::string& rsuName);
         void recordRsuTaWallUs(const std::string& rsuName, double wallUs);
+
+        // Security / protocol latencies (mean, std, min, max)
+        void recordAuthLatencyMs(double ms) { mAuthLat.addMs(ms); }
+        void recordGroupKeyLatencyMs(double ms) { mGroupKeyLat.addMs(ms); }
+        void recordEcdhExchangeMs(double ms) { mEcdhExchangeLat.addMs(ms); }
+
+        // V2V group communication (AES-128-GCM under the segment group key K_G)
+        void recordV2vSent() { ++mV2vSent; }
+        void recordV2vDelivered(double latencyMs) { ++mV2vDelivered; mV2vLat.addMs(latencyMs); }
+        void recordV2vCrossSegment() { ++mV2vCrossSegment; }
+        void recordV2vSameSegmentFailed() { ++mV2vSameSegmentFailed; }
+
+        // Impostor (unauthorized vehicle, no Operator Activation_Request) attack outcomes
+        void recordImpostorTx(MessageType type);
+        void recordImpostorBootstrapAttempt() { ++mImpostorBootstrapAttempts; }
+        void recordImpostorBootstrapRejected() { ++mImpostorBootstrapRejected; }
+        void recordImpostorBootstrapGranted() { ++mImpostorBootstrapGranted; }
+        void recordImpostorHandoverGranted() { ++mImpostorHandoverGranted; }
+        void recordImpostorV2vRejected() { ++mImpostorV2vRejected; }
+        void recordImpostorV2vAccepted() { ++mImpostorV2vAccepted; }
+        void recordEavesdropAttempt(bool decrypted) { ++mEavesdropAttempts; if (decrypted) ++mEavesdropSucceeded; }
 
     protected:
         void initialize() override;
@@ -102,6 +132,7 @@ class BackhaulBroker : public omnetpp::cSimpleModule
         struct PacketRecord
         {
             long seq = 0;
+            std::string vehicle;
             double txTimeSec = 0.0;
             double rsuRxTimeSec = 0.0;
             double cloudRxTimeSec = 0.0;
@@ -118,6 +149,7 @@ class BackhaulBroker : public omnetpp::cSimpleModule
         struct HandoverRecord
         {
             int id = 0;
+            std::string vehicle;
             std::string fromRsu;
             std::string toRsu;
             double ctraPredictTimeSec = -1.0;
@@ -136,6 +168,7 @@ class BackhaulBroker : public omnetpp::cSimpleModule
 
         struct NrHandoverEvent
         {
+            std::string vehicle;
             double timeSec = 0.0;
             int fromGnb = 0;
             int toGnb = 0;
@@ -206,22 +239,64 @@ class BackhaulBroker : public omnetpp::cSimpleModule
         std::vector<double> mCqiDlSamples;
         std::vector<double> mCqiUlSamples;
 
-        std::string mLastCloudRsu;
-        int64_t mLastCloudRxNs = -1;
-        bool mHasPrevE2e = false;
-        double mPrevE2eMs = 0.0;
+        // Per-vehicle Cloud stream state (HIT + RFC 3550 jitter are per flow, never across vehicles)
+        struct CloudStream
+        {
+            std::string lastRsu;
+            int64_t lastRxNs = -1;
+            bool hasPrevE2e = false;
+            double prevE2eMs = 0.0;
+        };
+        std::map<std::string, CloudStream> mCloudStreams;       // vehicle -> stream
+        std::map<std::string, std::string> mAuthDHexToVehicle;  // hex(Auth_d) -> vehicle
+        std::map<std::string, Bytes> mCloudKeyCache;            // Y_s (base64) -> K_eg (Cloud caches session keys)
+        std::map<std::string, int> mServingGnb;                 // vehicle -> serving gNB
+        std::set<std::string> mLegitVehicles;
+        std::set<std::string> mImpostors;
+        std::vector<double> mBootstrapDelaysMs;
+
+        OnlineLatencyStat mAuthLat;
+        OnlineLatencyStat mGroupKeyLat;
+        OnlineLatencyStat mEcdhExchangeLat;
+        OnlineLatencyStat mV2vLat;
+
+        long mV2vSent = 0;
+        long mV2vDelivered = 0;
+        long mV2vCrossSegment = 0;
+        long mV2vSameSegmentFailed = 0;
+
+        long mImpostorBootstrapAttempts = 0;
+        long mImpostorBootstrapRejected = 0;
+        long mImpostorBootstrapGranted = 0;
+        long mImpostorHandoverGranted = 0;
+        long mImpostorSecureDataSent = 0;
+        long mImpostorSecureDataAtRsu = 0;
+        long mImpostorMarshalRejected = 0;
+        long mImpostorCloudAccepted = 0;
+        std::map<std::string, long> mPendingImpostorAtRsu;
+        long mImpostorFwdRequestsSent = 0;
+        long mImpostorControlSent = 0;
+        long mImpostorV2vSent = 0;
+        long mImpostorV2vRejected = 0;
+        long mImpostorV2vAccepted = 0;
+        long mEavesdropAttempts = 0;
+        long mEavesdropSucceeded = 0;
 
         std::vector<PacketRecord> mPacketRecords;
         std::vector<HandoverRecord> mHandoverRecords;
         std::vector<NrHandoverEvent> mNrHandovers;
 
-        // Pending CTRA prediction / handover state awaiting completion
-        std::string mPendingPredFrom;
-        std::string mPendingPredTarget;
-        double mPendingPredTimeSec = -1.0;
-        double mPendingPrefetchReadySec = -1.0;
-        double mPendingFwdReqSec = -1.0;
-        double mPendingHandoverDistM = -1.0;
+        // Pending CTRA prediction / handover state awaiting completion (per vehicle)
+        struct PendingHandover
+        {
+            std::string predFrom;
+            std::string predTarget;
+            double predTimeSec = -1.0;
+            double prefetchReadySec = -1.0;
+            double fwdReqSec = -1.0;
+            double distM = -1.0;
+        };
+        std::map<std::string, PendingHandover> mPending;
 };
 
 #endif /* TEE_V2X_BACKHAULBROKER_H_ */

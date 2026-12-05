@@ -40,6 +40,7 @@ MODELS=(
     "03_compromised_target_rsu.pv"
     "04_pfs_longterm_compromise.pv"
     "05_secrecy_forwarding_injective.pv"
+    "06_v2v_impostor.pv"
 )
 
 # Optional filter: pass specific model filenames as arguments

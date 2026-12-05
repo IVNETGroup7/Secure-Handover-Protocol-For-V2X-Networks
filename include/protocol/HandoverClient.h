@@ -8,6 +8,7 @@
 #include "Crypto.h"
 #include "Handover.h"
 #include "VehicleSession.h"
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -23,6 +24,8 @@ struct HandoverResult
     Bytes kDg;          // K_dh_i promoted as K_dg with the new RSU
     Bytes kG;           // K_G_{i+2}: the new RSU's group key
     Bytes authD;
+    double authLatencyMs = 0.0;     // Forwarding_Request -> Forwarding_Granted verified
+    double groupKeyLatencyMs = 0.0; // Forwarding_Request -> K_G_{i+2} installed
 };
 
 using HandoverCallback = std::function<void(const HandoverResult&)>;
@@ -70,6 +73,8 @@ class HandoverClient
             bool requested = false; // Forwarding_Request sent
             Block otp{};            // OTP echoed by Forwarding_Granted
             uint64_t slot = 0;      // t_c: becomes mLastAuthSlot on completion
+            simtime_t firstReqSim;
+            std::chrono::steady_clock::time_point firstReqWall{};
         };
 
         VehicleSession& mSession;

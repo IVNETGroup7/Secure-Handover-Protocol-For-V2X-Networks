@@ -24,9 +24,13 @@ simple VehicleTeeService like IApp
         int destPort = default(2025);
         string firstRsu = default("rsu[0]");            // the RSU of the bootstrap (its CY_g in the Activation_Request)
         double startDelay @unit(s) = default(0.5s);     // entering the road -> Activation_Request
-        double bootstrapTimeout @unit(s) = default(6s); // max wait for bootstrap completion before failing simulation
+        double bootstrapTimeout @unit(s) = default(10s); // max wait for bootstrap completion before failing simulation
         double dataInterval @unit(s) = default(100ms);  // Secure_Data period (10 Hz, as CAMs)
         int dataSize @unit(B) = default(200B);          // SmartData value per Secure_Data
+        double v2vInterval @unit(s) = default(200ms);   // Encrypted V2V group exchange period (5 Hz)
+        int v2vDataSize @unit(B) = default(128B);       // SmartData value per V2V_Data packet
+        bool isImpostor = default(false);               // true = unauthorized attacker (no Operator Activation_Request)
+        double impostorAttackInterval @unit(s) = default(1s); // Active OT + V2V spoofing cadence for impostor vehicle
         string handoverMode = default("secrecy_forwarding"); // "secrecy_forwarding" (full), "rebootstrap" (Baseline 1), "reactive_secrecy_forwarding" (Baseline 2), or "flooding_secrecy_forwarding" (Baseline 3)
         bool enableCtra = default(true);                // CTRA trajectory predictor selects single target RSU & pre-fetches
         double predictionHorizon @unit(s) = default(8.0s);  // CTRA lookahead horizon

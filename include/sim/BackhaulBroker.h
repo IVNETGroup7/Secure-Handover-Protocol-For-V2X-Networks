@@ -211,7 +211,6 @@ class BackhaulBroker : public omnetpp::cSimpleModule
         size_t mControlBytesSent = 0;
         size_t mDataBytesSent = 0;
         size_t mCloudJsonBytesTotal = 0;
-        int mCurrentServingGnb = 0;
 
         bool mBootstrapped = false;
         double mActivationReqSec = -1.0;

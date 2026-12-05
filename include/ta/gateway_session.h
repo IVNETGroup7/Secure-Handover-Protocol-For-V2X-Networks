@@ -77,6 +77,8 @@ class GatewayTaSession
             uint64_t authTime = 0;  // Volatile t_i in TA RAM (never persisted to flash)
             bool confirmed = false; // true after Active_01 verified & relayed as Active_02
             uint32_t forwardingNoticesSent = 0;
+            std::vector<Block> recentDataOtps;    // Bounded replay cache for Secure_Data OTP_dt
+            std::vector<Block> seenPredictOtps;   // Bounded replay cache for Handover_Predict OTP_dt
         };
 
         struct PeerRsu
@@ -175,7 +177,9 @@ class GatewayTaSession
         std::map<Bytes, ActiveSession> mActiveSessions;     // Auth_d -> active session
         std::set<Bytes> mCompromisedAuthD;                  // Expired (unactivated past t_f) Auth_d blocklist
         std::map<Sha256, HandoverSession> mHandovers;       // auth_{i+2} -> pending handover
-        std::map<std::string, RateBucket> mForwardingRate;  // DoS rate-limiting on Forwarding_Request
+        std::map<Sha256, uint64_t> mConsumedHandovers;      // auth_{i+2} -> consumed timestamp (anti-replay)
+        std::map<Sha256, RateBucket> mForwardingAuthRate;   // Per-auth_{i+2} DoS rate-limiting on Forwarding_Request
+        RateBucket mGlobalForwardingRate;                   // Global DoS rate-limiting on Forwarding_Request
         CloudState mCloud;
         std::set<size_t> mTracedSizes;
         std::string mLogs;

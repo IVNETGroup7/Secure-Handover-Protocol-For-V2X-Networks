@@ -99,7 +99,7 @@ fi
 if [ -n "$CSV_PREFIX" ]; then
     ARGS+=(--csv-prefix "$CSV_PREFIX")
 fi
-if [ "$VERBOSE" -eq 1 ]; then
+if [ "$VERBOSE" = "1" ]; then
     ARGS+=(--verbose)
 fi
 if [ "${#EXTRA_FLAGS[@]}" -gt 0 ]; then

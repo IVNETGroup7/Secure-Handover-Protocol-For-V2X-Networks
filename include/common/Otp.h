@@ -41,6 +41,10 @@ void volatileWipe(void* ptr, size_t len);
 //   K_otp = Ascon-Hash256(label(purpose) || 0x00 || key32)[0..16]
 ascon::Key deriveAsconOtpKey(const Bytes& key32, OtpPurpose purpose);
 
+// Domain-separated 32-byte Poly1305-AES key derived from a 32-byte shared secret:
+//   K_poly = Ascon-Hash256(label(purpose) || 0x00 || key32) (prevents cross-purpose nonce reuse)
+Bytes derivePoly1305OtpKey(const Bytes& key32, OtpPurpose purpose);
+
 // Stack-allocated RAII wrapper wiping derived Ascon K_otp on scope exit (zero heap allocation)
 struct ScopedAsconKey
 {

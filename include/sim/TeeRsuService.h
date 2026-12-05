@@ -58,7 +58,6 @@ class TeeRsuService : public omnetpp::cSimpleModule, public inet::UdpSocket::ICa
         void secureData(const ProtocolMsg&);
         void maybeSyncHilClock();
         void sendHilClockAnchor();
-        void maybeSendHilCloudCert();
         void sendHilSessionAck();
         void pollHil();
         void shutdownHil();
@@ -82,7 +81,6 @@ class TeeRsuService : public omnetpp::cSimpleModule, public inet::UdpSocket::ICa
         bool mHilPeersSynced = false;
         std::map<std::string, Bytes> mPendingPeers;
         bool mLocalGatewayReady = false;
-        omnetpp::simtime_t mLastCloudCertSent = -1;
         bool mHilClockSent = false;
         std::chrono::steady_clock::time_point mHilClockRefWall{};
         omnetpp::simtime_t mHilClockRefSim;

@@ -129,6 +129,7 @@ void HandoverClient::requestForwarding()
     }
     mPending->otp = m.otp;
     mPending->slot = t;
+    mPending->sentSlots.push_back(t);
     mPending->requested = true;
     for (const std::string& line : describe(m)) {
         printDetail(line);
@@ -188,10 +189,12 @@ void HandoverClient::onForwardingGranted(const ProtocolMsg& received)
     const uint64_t tMin = tNow >= static_cast<uint64_t>(kOtpWindow) ? tNow - kOtpWindow : 0;
     const uint64_t tMax = tNow + kOtpWindow;
     bool otpValid = false;
+    uint64_t tGranted = mPending->slot;
     for (uint64_t t = tMin; t <= tMax; ++t) {
         const Block expected = forwardingGrantedOtp(mPending->keys, t, m.nextRsus, m.authPrime, m.kG);
         if (CRYPTO_memcmp(expected.data(), m.otp.data(), expected.size()) == 0) {
             otpValid = true;
+            tGranted = t;
             break;
         }
     }
@@ -206,9 +209,18 @@ void HandoverClient::onForwardingGranted(const ProtocolMsg& received)
         return;
     }
 
-    // Switch active RSU session to G_{i+2}
+    // Switch active RSU session to G_{i+2}. Match the latest sent Forwarding_Request slot <= tGranted
+    // so a delayed Forwarding_Granted after a retry stays synchronized with the RSU's authTime (t_i).
     const Bytes kDh = mPending->keys.kDh;
-    const uint64_t nextAuthSlot = mPending->slot;
+    uint64_t nextAuthSlot = mPending->slot;
+    if (!mPending->sentSlots.empty()) {
+        nextAuthSlot = mPending->sentSlots.front();
+        for (uint64_t s : mPending->sentSlots) {
+            if (s <= tGranted) {
+                nextAuthSlot = s;
+            }
+        }
+    }
     const simtime_t reqSim = mPending->firstReqSim;
     const auto reqWall = mPending->firstReqWall;
     mSession.activateWithRsu(received.getSender(), m.kG, kDh, nextAuthSlot);

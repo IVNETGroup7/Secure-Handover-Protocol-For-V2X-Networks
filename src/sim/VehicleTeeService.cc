@@ -830,6 +830,10 @@ void VehicleTeeService::sendRadio(const ProtocolMsg& msg)
 {
     const inet::L3Address destAddr = resolveRsuAddress(msg.getDestination());
     ProtocolMsg out = msg;
+    const Bytes originalWire = serialize(out);
+    if (mBroker) {
+        mBroker->recordVehicleTx(mName, static_cast<MessageType>(out.getType()), originalWire.size(), mLastNrServingCellId);
+    }
     if (mReady) {
         if (mRadioDropRate > 0.0 && dblrand() < mRadioDropRate) {
             ++mRadioDropped;
@@ -844,10 +848,7 @@ void VehicleTeeService::sendRadio(const ProtocolMsg& msg)
             }
         }
     }
-    const Bytes wire = serialize(out);
-    if (mBroker) {
-        mBroker->recordVehicleTx(mName, static_cast<MessageType>(out.getType()), wire.size(), mLastNrServingCellId);
-    }
+    const Bytes wire = (out.getPayloadBytes() == msg.getPayloadBytes()) ? originalWire : serialize(out);
     auto* pkt = new inet::Packet(messageTypeName(out.getType()));
     pkt->insertAtBack(inet::makeShared<inet::BytesChunk>(wire));
     mSocket.sendTo(pkt, destAddr, mDestPort);
@@ -1001,14 +1002,14 @@ void VehicleTeeService::sendImpostorAttack()
     }
     updateKinematics();
 
-    // Pick closest RSU as attack target
+    // Pick closest RSU across all discovered RSUs as attack target
     std::string targetRsu = par("firstRsu").stdstringValue();
     double bestDist = std::numeric_limits<double>::infinity();
-    for (const auto& [rsuName, _] : mRsuAddresses) {
-        const double d = mPredictor.distanceToRsu(rsuName);
+    for (const auto& cand : mPredictor.candidates()) {
+        const double d = mPredictor.distanceToRsu(cand.name);
         if (d < bestDist) {
             bestDist = d;
-            targetRsu = rsuName;
+            targetRsu = cand.name;
         }
     }
 

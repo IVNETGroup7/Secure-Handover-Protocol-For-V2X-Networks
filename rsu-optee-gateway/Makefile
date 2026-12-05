@@ -128,10 +128,10 @@ vm:
 	@$(CURDIR)/vm-make.sh $(or $(VM_ARGS),run)
 
 clean:
-	rm -rf build_* app ta/*.o ta/*.d ta/.*.cmd \
+	rm -rf build_* app ta/*.o ta/*.d ta/.*.d ta/.*.cmd \
 		ta/*.ta ta/*.elf ta/*.dmp ta/*.map ta/ta.lds ta/dyn_list \
-		$(SRC_ROOT)/ta/*.o $(SRC_ROOT)/ta/*.d $(SRC_ROOT)/ta/.*.cmd \
-		$(SRC_ROOT)/common/*.o $(SRC_ROOT)/common/.*.cmd $(SRC_ROOT)/common/*.d \
+		$(SRC_ROOT)/ta/*.o $(SRC_ROOT)/ta/*.d $(SRC_ROOT)/ta/.*.d $(SRC_ROOT)/ta/.*.cmd \
+		$(SRC_ROOT)/common/*.o $(SRC_ROOT)/common/.*.cmd $(SRC_ROOT)/common/*.d $(SRC_ROOT)/common/.*.d \
 		gateway.sealed* rsu*.sealed*
 
 -include $(Host_Objects:.o=.d)

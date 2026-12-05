@@ -531,22 +531,9 @@ void TeeRsuService::maybeSyncHilClock()
     }
 }
 
-void TeeRsuService::maybeSendHilCloudCert()
-{
-    if (mHilCloudReady || !mHilBackhaul) {
-        return;
-    }
-    const auto simNow = omnetpp::simTime();
-    if (mLastCloudCertSent < 0 || (simNow - mLastCloudCertSent).dbl() >= 0.1) {
-        sendData(*mHilBackhaul, "cloud", mName, toBytes(mBroker->cloudCertificate()));
-        mLastCloudCertSent = simNow;
-    }
-}
-
 void TeeRsuService::pollHil()
 {
     maybeSyncHilClock();
-    maybeSendHilCloudCert();
 
     if (mHilRadio) {
         drain(*mHilRadio, [this](FrameKind kind, const Bytes& body) {

@@ -73,6 +73,7 @@ class HandoverClient
             bool requested = false; // Forwarding_Request sent
             Block otp{};            // OTP echoed by Forwarding_Granted
             uint64_t slot = 0;      // t_c: becomes mLastAuthSlot on completion
+            std::vector<uint64_t> sentSlots; // All t_c slots sent (prevents retry t_i desync)
             simtime_t firstReqSim;
             std::chrono::steady_clock::time_point firstReqWall{};
         };

@@ -79,6 +79,27 @@ ascon::Key deriveAsconOtpKey(const Bytes& key32, OtpPurpose purpose)
     return key;
 }
 
+Bytes derivePoly1305OtpKey(const Bytes& key32, OtpPurpose purpose)
+{
+    if (key32.empty()) {
+        throw std::runtime_error("OTP: empty key material");
+    }
+    const char* text = purposeLabel(purpose);
+    const size_t labelSize = std::strlen(text);
+
+    Bytes material;
+    material.reserve(labelSize + 1 + key32.size());
+    material.insert(material.end(), text, text + labelSize);
+    material.push_back(0x00);
+    material.insert(material.end(), key32.begin(), key32.end());
+
+    ascon::Digest digest = ascon::hash256(material.data(), material.size());
+    Bytes out(digest.begin(), digest.end());
+    volatileWipe(material.data(), material.size());
+    volatileWipe(digest.data(), digest.size());
+    return out;
+}
+
 #ifndef __OPTEE_TA__
 OtpAlgo otpAlgorithm()
 {
@@ -97,7 +118,10 @@ Block computeOtp(const Bytes& key32, OtpPurpose purpose, const Block& nonce, con
         const ScopedAsconKey key(key32, purpose);
         return computeAsconOtp(key.key, nonce, m);
     }
-    return poly1305Aes(key32, nonce, m);
+    Bytes polyKey = derivePoly1305OtpKey(key32, purpose);
+    const Block tag = poly1305Aes(polyKey, nonce, m);
+    volatileWipe(polyKey.data(), polyKey.size());
+    return tag;
 }
 #endif
 

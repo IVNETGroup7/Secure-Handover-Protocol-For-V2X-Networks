@@ -20,7 +20,7 @@ For a concise overview and quick-start commands, see [README.md](README.md).
    - [3.3 Secure Storage & State Persistence](#33-secure-storage--state-persistence)
 4. [Suite 1: OP-TEE Gateway Security Self-Test (`make run` / `./app`)](#4-suite-1-op-tee-gateway-security-self-test-make-run--app)
    - [4.1 Purpose, Requirements & Flags](#41-purpose-requirements--flags)
-   - [4.2 Scenario-by-Scenario Deep Dive (`1`–`7`, `4a`–`4m`, `7a`–`7e`)](#42-scenario-by-scenario-deep-dive-17-4a4m-7a7e)
+   - [4.2 Scenario-by-Scenario Deep Dive (`1`–`8`, `4a`–`4m`, `7a`–`7e`, `8a`–`8e`)](#42-scenario-by-scenario-deep-dive-18-4a4m-7a7e-8a8e)
    - [4.3 Observed Terminal Output](#43-observed-terminal-output)
 5. [Suite 2: Raspberry Pi 3 TrustZone & 4-RSU HIL Daemon (`./app rsu`)](#5-suite-2-raspberry-pi-3-trustzone--4-rsu-hil-daemon-app-rsu)
    - [5.1 Cross-Compilation & Deployment (`build-rpi3.sh`)](#51-cross-compilation--deployment-build-rpi3sh)
@@ -38,7 +38,7 @@ For a concise overview and quick-start commands, see [README.md](README.md).
    - [7.6 Academic V2X Evaluation Metrics & CSV Exports](#76-academic-v2x-evaluation-metrics--csv-exports)
 8. [Suite 5: Formal Symbolic Security Verification (`make proverif` / ProVerif 2.05)](#8-suite-5-formal-symbolic-security-verification-make-proverif--proverif-205)
    - [8.1 Adversary Model, Trust Boundaries & Equational Theory](#81-adversary-model-trust-boundaries--equational-theory)
-   - [8.2 Model-by-Model Verification Breakdown (`01`–`05`)](#82-model-by-model-verification-breakdown-0105)
+   - [8.2 Model-by-Model Verification Breakdown (`01`–`06`)](#82-model-by-model-verification-breakdown-0106)
    - [8.3 Formal Audit Findings Surfaced by ProVerif](#83-formal-audit-findings-surfaced-by-proverif)
    - [8.4 Running the Suite & Verified Terminal Output](#84-running-the-suite--verified-terminal-output)
 9. [Suite 6: Poor-Network Stress & CTRA Delay-Hiding Test (`make sim-poornet` / `make hil-poornet`)](#9-suite-6-poor-network-stress--ctra-delay-hiding-test-make-sim-poornet--make-hil-poornet)
@@ -236,7 +236,7 @@ Whenever `Auth_Granted`, `Active_01`, or `Forwarding_Granted` updates active veh
 | `PLATFORM=<name>` | `native` | Build directory suffix `build_<TEE_MODE>_<PLATFORM>`. |
 | `-h`, `--help` | — | Prints CLI usage and exits `0`. |
 
-### 4.2 Scenario-by-Scenario Deep Dive (`1`–`7`, `4a`–`4m`, `7a`–`7e`)
+### 4.2 Scenario-by-Scenario Deep Dive (`1`–`8`, `4a`–`4m`, `7a`–`7e`, `8a`–`8e`)
 
 Upon startup, `selftest` creates a Root CA (`iiot-root-ca`), an `ExternalSecurityAgent(ca)`, a `HumanOperator("operator")`, and a CA-signed `CloudIdentity(ca)` (`/CN=127.0.0.1`), opens TA session 1 (`rsu[0]`), generates `rsu[0]`'s identity keypair inside the TA (`initIdentity`), certifies it via the CA, registers it with the ESA, and runs `initGateway` + `initCloudSession`:
 
@@ -503,7 +503,7 @@ Every model in [`security/proverif/`](security/proverif) faithfully mirrors the 
 - **Adversary Channels (Untrusted Wireless + Untrusted RSU Normal World / REE)**:
   - `c_radio` (`free`, **public**): Models the 5G NR OT radio channel *and* the untrusted RSU Normal World `0x88b5` relay. The adversary can eavesdrop, intercept, drop, reorder, replay, and forge arbitrary radio frames.
   - `c_backhaul` (`free`, **public**): Models the IT backhaul *and* the untrusted RSU Normal World `0x88b6` relay. Every `Activation_Token`, `Active_02`, `Forwarding_Notice`, and Cloud `POST` travels across this public channel in encrypted form — formally proving that compromising the RSU OS (REE) reveals zero plaintext secrets.
-  - `c_op_esa` (`[private]`): Models the administrative IT channel between the Human Operator and ESA (`Activation_Request` in Step 1 and `Active_03` in Step 12), matching Section 1 of [`secure_iiot_bootstrap_protocol_specification.md`](secure_iiot_bootstrap_protocol_specification.md).
+  - `c_op_esa` (`[private]`): Models the administrative IT channel between the Human Operator and ESA (`Activation_Request` in Step 1 and `Active_03` in Step 12), matching Section 1 of [`docs/secure_iiot_bootstrap_protocol_specification.md`](docs/secure_iiot_bootstrap_protocol_specification.md).
 - **Cryptographic Primitives & Equational Theory**:
   - **NIST P-256 ECDH**: Modeled with the standard commutative Diffie-Hellman equation `dh(a, dh_pub(b)) = dh(b, dh_pub(a))` for all five key agreements ($K_{esa}$, $K_{rsu}$, $K_{dg_1}$, $K_{dh}$, and ephemeral Cloud $K_{eg}$).
   - **Root CA X.509 Signatures**: `sign_cert(sk_ca, id, y)` / `verify_cert(pk_ca(sk_ca), cert)` with all certificates (`cert_esa`, `cert_gw1..3`, `cert_cloud`) and `ca_pub` published to the adversary.

@@ -3,8 +3,8 @@ set -euo pipefail
 
 # Sequential Multi-Baseline 5G NR Raspberry Pi 3 HIL Evaluation Suite.
 #
-# Designed so additional baselines (e.g., baseline3 naive backhaul flooding) can be appended to
-# the BASELINES list and executed sequentially under identical conditions.
+# Executes all baselines sequentially under identical conditions and aggregates
+# side-by-side comparison metrics.
 #
 # Default sequence:
 #   1. baseline1  -> HIL_RPi3_QuadRsu_Baseline1  (Full Re-Bootstrap, no Secrecy Forwarding, no CTRA)
@@ -260,7 +260,6 @@ for item in entries:
     baseline, run_num, path = item.split(":", 2)
     label = f"{baseline}_run{run_num}"
     data = {}
-    meta = {}
     with open(path, newline="") as f:
         for row in csv.DictReader(f):
             m = row["metric"]

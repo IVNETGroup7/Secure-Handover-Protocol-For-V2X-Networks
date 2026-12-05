@@ -50,7 +50,7 @@ LOWER_IS_BETTER = {
     "impostor_handover_granted",
     "impostor_cloud_accepted",
     "impostor_v2v_accepted",
-    "impostor_eavesdrop_decrypted",
+    "impostor_eavesdrop_succeeded",
 }
 
 

@@ -46,6 +46,9 @@ const MSG_ACT_TOKEN, MSG_ECDH_REQ, MSG_ECDH_RESP: bitstring.
 const MSG_AUTH_REQ, MSG_AUTH_GRANTED: bitstring.
 const MSG_HO_PREDICT, MSG_FWD_NOTICE, MSG_FWD_REQ, MSG_FWD_GRANTED: bitstring.
 const MSG_V2V_1, MSG_V2V_2: bitstring.
+const ZERO_BLOCK: bitstring.
+
+fun xor_key_tok(key, bitstring): bitstring.
 
 fun dh_pub(scalar): point.
 fun dh(scalar, point): point.
@@ -138,9 +141,9 @@ let LegitVehicle(
     (
         let otp_pred = otp_mac(k_dg1, TAG_HANDOVER_PREDICT, auth_d, t1, id2bit(id_rsu2)) in
         out(c_radio, (MSG_HO_PREDICT, aead_enc(k_dg1, (auth_d, id_rsu2, otp_pred))));
-        let tau = otp_mac(k_dg1, TAG_TAU, key2bit(k_dg1), t1, m_otp) in
+        let tau = otp_mac(k_dg1, TAG_TAU, ZERO_BLOCK, t1, m_otp) in
         let k_dh = kdf_kdg(dh(x_v, y_rsu2)) in
-        let kt = otp_mac(k_dh, TAG_KT, key2bit(k_dh), t1, tau) in
+        let kt = otp_mac(k_dh, TAG_KT, xor_key_tok(k_dh, tau), t1, m_otp) in
         let kt32 = kdf_kt32(kt, k_dh) in
         let auth_ho = sha256(tau) in
         let otp_fr = otp_mac(kt32, TAG_FWD_REQ, key2bit(auth_ho), t2, key2bit(auth_ho)) in
@@ -195,7 +198,7 @@ let Rsu1Ta(x_rsu1: scalar, cert_esa: cert, cert_rsu2: cert, pk_ca_pub: pkey, k_g
             in(c_radio, (=MSG_HO_PREDICT, enc_pred: bitstring));
             let (=auth_d, =id_rsu2, otp_pred: bitstring) = aead_dec(k_dg1, enc_pred) in
             if otp_pred = otp_mac(k_dg1, TAG_HANDOVER_PREDICT, auth_d, t1, id2bit(id_rsu2)) then
-            let tau = otp_mac(k_dg1, TAG_TAU, key2bit(k_dg1), t1, m_otp) in
+            let tau = otp_mac(k_dg1, TAG_TAU, ZERO_BLOCK, t1, m_otp) in
             out(c_backhaul, (MSG_FWD_NOTICE, aead_enc(k_rsu12, (y_v, tau, auth_d))))
         )
     ).
@@ -207,7 +210,7 @@ let Rsu2Ta(x_rsu2: scalar, cert_rsu1: cert, pk_ca_pub: pkey, k_g2: key) =
         in(c_backhaul, (=MSG_FWD_NOTICE, enc_fn: bitstring));
         let (y_v: point, tau: bitstring, auth_d: bitstring) = aead_dec(k_rsu12, enc_fn) in
         let k_dh = kdf_kdg(dh(x_rsu2, y_v)) in
-        let kt = otp_mac(k_dh, TAG_KT, key2bit(k_dh), t1, tau) in
+        let kt = otp_mac(k_dh, TAG_KT, xor_key_tok(k_dh, tau), t1, m_otp) in
         let kt32 = kdf_kt32(kt, k_dh) in
         let auth_ho = sha256(tau) in
         let auth_p = sha256((kt, auth_ho)) in

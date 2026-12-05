@@ -754,8 +754,10 @@ void BackhaulBroker::exportMetricsAndReport()
     const double ctrlOverheadPct = (totalTxBytes > 0)
         ? (100.0 * static_cast<double>(mControlBytesSent) / static_cast<double>(totalTxBytes)) : 0.0;
 
-    const double bootstrapMs = (mBootstrapped && mBootstrapStartSec >= 0.0)
-        ? (mBootstrapReadySec - mBootstrapStartSec) * 1000.0 : 0.0;
+    const double bootstrapMs = !mBootstrapDelaysMs.empty()
+        ? (std::accumulate(mBootstrapDelaysMs.begin(), mBootstrapDelaysMs.end(), 0.0)
+            / static_cast<double>(mBootstrapDelaysMs.size()))
+        : ((mBootstrapped && mBootstrapStartSec >= 0.0) ? (mBootstrapReadySec - mBootstrapStartSec) * 1000.0 : 0.0);
     const double operatorConfirmMs = (mActivationReqSec >= 0.0 && mOperatorConfirmSec >= mActivationReqSec)
         ? (mOperatorConfirmSec - mActivationReqSec) * 1000.0 : 0.0;
     const double hoSuccessPct = (mHandoversAttempted > 0)
@@ -763,8 +765,10 @@ void BackhaulBroker::exportMetricsAndReport()
     const double ctraAccPct = (mCtraPredictionsSent > 0)
         ? (100.0 * static_cast<double>(mCtraPredictionsAccurate) / static_cast<double>(mCtraPredictionsSent)) : 0.0;
     const int numCandidateNeighbors = std::max(1, static_cast<int>(mRsus.size()) - 1);
-    const double backhaulReductionPct = (mHandoverMode == "secrecy_forwarding" && mCtraPredictionsSent > 0 && numCandidateNeighbors > 1)
-        ? (100.0 * static_cast<double>(numCandidateNeighbors - 1) / static_cast<double>(numCandidateNeighbors)) : 0.0;
+    const double naiveFloodNotices = static_cast<double>(mHandoversAttempted) * static_cast<double>(numCandidateNeighbors);
+    const double backhaulReductionPct = (mHandoverMode == "secrecy_forwarding"
+        && naiveFloodNotices > 0.0 && mCtraPredictionsSent > 0)
+        ? std::max(0.0, 100.0 * (1.0 - static_cast<double>(mCtraPredictionsSent) / naiveFloodNotices)) : 0.0;
 
     // 1. Write summary CSV
     {

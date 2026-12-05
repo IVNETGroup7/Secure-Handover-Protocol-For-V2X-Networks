@@ -18,8 +18,44 @@ constexpr size_t kMaxPendingHandovers = 64;
 constexpr uint64_t kHandoverPendingTtlNs = 30ULL * 1000000000ULL;
 constexpr uint32_t kMaxForwardingNoticesPerVehicle = 4;
 constexpr uint32_t kMaxForwardingReqsPerSec = 5;
+constexpr uint32_t kMaxGlobalForwardingReqsPerSec = 32;
 constexpr uint64_t kForwardingRateWindowNs = 1000000000ULL;
+constexpr size_t kMaxRecentDataOtps = 32;
+constexpr size_t kMaxSeenPredictOtps = 16;
+constexpr size_t kMaxConsumedHandovers = 128;
 constexpr size_t kCloudSessionPreload = 3; // Standby ephemeral Cloud ECDH sessions pre-derived at init (0 ms rotation stall)
+
+bool subjectMatchesCn(const std::string& subject, const std::string& expectedCn)
+{
+    const std::string needle = "/CN=" + expectedCn;
+    if (subject == needle) {
+        return true;
+    }
+    if (subject.size() > needle.size()
+        && subject.compare(subject.size() - needle.size(), needle.size(), needle) == 0) {
+        return true;
+    }
+    const size_t pos = subject.find(needle + "/");
+    return pos != std::string::npos;
+}
+
+bool containsOtpBlock(const std::vector<Block>& cache, const Block& otp)
+{
+    for (const Block& entry : cache) {
+        if (ta_crypto::constTimeCmp(entry.data(), otp.data(), entry.size()) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void pushBoundedOtp(std::vector<Block>& cache, const Block& otp, size_t maxEntries)
+{
+    if (cache.size() >= maxEntries) {
+        cache.erase(cache.begin());
+    }
+    cache.push_back(otp);
+}
 
 std::string seconds(uint64_t ns)
 {
@@ -215,7 +251,10 @@ Block GatewayTaSession::computeMac(const Bytes& key32, OtpPurpose purpose, const
         const ScopedAsconKey key(key32, purpose);
         return computeAsconOtp(key.key, nonce, msg);
     }
-    return ta_crypto::poly1305Aes(key32, nonce, msg);
+    Bytes polyKey = derivePoly1305OtpKey(key32, purpose);
+    const Block tag = ta_crypto::poly1305Aes(polyKey, nonce, msg);
+    ta_crypto::cleanse(polyKey.data(), polyKey.size());
+    return tag;
 }
 
 Block GatewayTaSession::computeForwardingToken(const Bytes& kDg, uint64_t authSlot) const
@@ -374,6 +413,13 @@ void GatewayTaSession::purgeExpiredHandovers(uint64_t now)
             ++it;
         }
     }
+    for (auto it = mConsumedHandovers.begin(); it != mConsumedHandovers.end();) {
+        if (now > it->second && (now - it->second) > kHandoverPendingTtlNs) {
+            it = mConsumedHandovers.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 std::vector<NeighborRsuKey> GatewayTaSession::neighborRsuList() const
@@ -472,19 +518,33 @@ std::optional<Bytes> GatewayTaSession::authGranted(const std::string& session, c
 
     purgeExpiredActivations(now);
 
-    // Pre-derive pending ECDH Ascon keys once for the reboot check & anonymous sweep (unused in Poly1305 mode)
+    // Pre-derive pending ECDH domain-separated OTP keys once for the reboot check & anonymous sweep
     WipedAsconKeyList pendingAsconKeys;
+    std::vector<Bytes> pendingPolyKeys;
     if (mOtpAlgo == OtpAlgo::Ascon) {
         pendingAsconKeys.keys.reserve(mPendingEcdh.size());
         for (const auto& ecdh : mPendingEcdh) {
             pendingAsconKeys.keys.push_back(deriveAsconOtpKey(ecdh.kDg, OtpPurpose::AuthRequest));
         }
+    } else {
+        pendingPolyKeys.reserve(mPendingEcdh.size());
+        for (const auto& ecdh : mPendingEcdh) {
+            pendingPolyKeys.push_back(derivePoly1305OtpKey(ecdh.kDg, OtpPurpose::AuthRequest));
+        }
     }
+    struct PolyKeyCleaner {
+        std::vector<Bytes>& keys;
+        ~PolyKeyCleaner() {
+            for (Bytes& k : keys) {
+                ta_crypto::cleanse(k.data(), k.size());
+            }
+        }
+    } polyCleaner{ pendingPolyKeys };
     auto pendingAuthReqOtp = [&](size_t idx, const Block& nonce) -> Block {
         if (mOtpAlgo == OtpAlgo::Ascon) {
             return computeAsconOtp(pendingAsconKeys.keys[idx], nonce, otpMessage());
         }
-        return ta_crypto::poly1305Aes(mPendingEcdh[idx].kDg, nonce, otpMessage());
+        return ta_crypto::poly1305Aes(pendingPolyKeys[idx], nonce, otpMessage());
     };
 
     // Spec Step 7.1 & Section 5.3 (Reboot Protection):
@@ -575,7 +635,10 @@ std::optional<Bytes> GatewayTaSession::authGranted(const std::string& session, c
         ecdhMatch->kDg,
         ecdhMatch->yV,
         tMatch,
-        false
+        false,
+        0,
+        {},
+        {}
     };
     mActiveSessions[authDKey] = std::move(activated);
     mPendingActivations.erase(pendingMatch);
@@ -668,17 +731,29 @@ std::optional<Bytes> GatewayTaSession::forwardingGranted(const std::string& sess
 {
     const uint64_t taStartMs = ta_crypto::monotonicTimeMs();
 
-    // Conjecture 4 (DoS mitigation): rate-limit Forwarding_Request per sender per 1 s window
-    if (mForwardingRate.size() > 128) {
-        for (auto it = mForwardingRate.begin(); it != mForwardingRate.end();) {
+    // Conjecture 4 (DoS mitigation): global + per-auth_{i+2} rate-limiting (unbypassable by rotating vehicle label)
+    if (mGlobalForwardingRate.windowStartNs == 0 || now < mGlobalForwardingRate.windowStartNs
+        || (now - mGlobalForwardingRate.windowStartNs) >= kForwardingRateWindowNs) {
+        mGlobalForwardingRate.windowStartNs = now;
+        mGlobalForwardingRate.count = 0;
+    }
+    if (++mGlobalForwardingRate.count > kMaxGlobalForwardingReqsPerSec) {
+        check(false, session + ": global Forwarding_Request rate limit exceeded: ignored");
+        return std::nullopt;
+    }
+
+    const wire::ForwardingRequest request = wire::unpackForwardingRequest(in);
+
+    if (mForwardingAuthRate.size() > 128) {
+        for (auto it = mForwardingAuthRate.begin(); it != mForwardingAuthRate.end();) {
             if (now >= it->second.windowStartNs + kForwardingRateWindowNs) {
-                it = mForwardingRate.erase(it);
+                it = mForwardingAuthRate.erase(it);
             } else {
                 ++it;
             }
         }
     }
-    RateBucket& bucket = mForwardingRate[session];
+    RateBucket& bucket = mForwardingAuthRate[request.auth];
     if (bucket.windowStartNs == 0 || now < bucket.windowStartNs
         || (now - bucket.windowStartNs) >= kForwardingRateWindowNs) {
         bucket.windowStartNs = now;
@@ -689,7 +764,6 @@ std::optional<Bytes> GatewayTaSession::forwardingGranted(const std::string& sess
         return std::nullopt;
     }
 
-    const wire::ForwardingRequest request = wire::unpackForwardingRequest(in);
     purgeExpiredHandovers(now);
 
     auto match = mHandovers.end();
@@ -731,7 +805,7 @@ std::optional<Bytes> GatewayTaSession::forwardingGranted(const std::string& sess
 
     const std::string vehicle = handover.session;
     mActiveSessions[handover.authD] = ActiveSession{
-        vehicle, handover.authD, Bytes(), now, now, handover.keys.kDh, handover.yv, tMatch, true, 0
+        vehicle, handover.authD, Bytes(), now, now, handover.keys.kDh, handover.yv, tMatch, true, 0, {}, {}
     };
     saveState();
 
@@ -751,6 +825,10 @@ std::optional<Bytes> GatewayTaSession::forwardingGranted(const std::string& sess
     ta_crypto::cleanse(handover.keys.kDh.data(), handover.keys.kDh.size());
     ta_crypto::cleanse(handover.keys.kt.data(), handover.keys.kt.size());
     ta_crypto::cleanse(handover.keys.kt32.data(), handover.keys.kt32.size());
+    if (mConsumedHandovers.size() >= kMaxConsumedHandovers) {
+        mConsumedHandovers.erase(mConsumedHandovers.begin());
+    }
+    mConsumedHandovers[match->first] = now;
     mHandovers.erase(match);
     print(vehicle + ": Forwarding_Granted = E_KT_i(M with fresh OTP' + " + std::to_string(m.nextRsus.size())
         + " neighbor key(s)), " + std::to_string(sealed.size()) + " bytes; " + vehicle
@@ -775,15 +853,23 @@ int GatewayTaSession::marshal(const Bytes& otPacket, uint64_t now, Bytes& outItP
         return GW_IGNORED;
     }
 
-    const auto keys = findVehicleKeys(message.authD);
-    if (!keys) {
+    ActiveSession* active = nullptr;
+    for (auto& [existingAuthD, candidate] : mActiveSessions) {
+        if (existingAuthD.size() == message.authD.size()
+            && ta_crypto::constTimeCmp(existingAuthD.data(), message.authD.data(), existingAuthD.size()) == 0
+            && !candidate.kDg.empty()) {
+            active = &candidate;
+            break;
+        }
+    }
+    if (!active) {
         check(false, "Secure Marshaling: Auth_d " + hex(message.authD).substr(0, 16)
             + "... is no activated vehicle: ignored");
         return GW_IGNORED;
     }
-    const std::string& session = keys->session;
+    const std::string& session = active->session;
 
-    std::optional<Bytes> plain = ta_crypto::aesGcmDecrypt(keys->kG, message.sealedData);
+    std::optional<Bytes> plain = ta_crypto::aesGcmDecrypt(mGroupKey, message.sealedData);
     if (!plain) {
         check(false, session + ": AES(K_G, Data) does not decrypt with K_G (GCM tag invalid): ignored");
         return GW_IGNORED;
@@ -822,7 +908,7 @@ int GatewayTaSession::marshal(const Bytes& otPacket, uint64_t now, Bytes& outItP
         for (int i = 0; i < 8; ++i) {
             nonce[static_cast<size_t>(15 - i)] ^= static_cast<uint8_t>(t >> (8 * i));
         }
-        const Block candidate = computeMac(keys->kDg, OtpPurpose::SecureData, nonce, message.sealedData);
+        const Block candidate = computeMac(active->kDg, OtpPurpose::SecureData, nonce, message.sealedData);
         if (ta_crypto::constTimeCmp(candidate.data(), message.otp.data(), candidate.size()) == 0) {
             otpOk = true;
             tMatch = t;
@@ -832,6 +918,10 @@ int GatewayTaSession::marshal(const Bytes& otPacket, uint64_t now, Bytes& outItP
         return refuse("OTP_dt does not match K_dg and AES(K_G, Data) in " + std::to_string(2 * kOtpWindow + 1)
             + " slots around t = " + std::to_string(tNow));
     }
+    if (containsOtpBlock(active->recentDataOtps, message.otp)) {
+        return refuse("replayed Secure_Data OTP_dt");
+    }
+    pushBoundedOtp(active->recentDataOtps, message.otp, kMaxRecentDataOtps);
     if (traced) {
         const long long offset = static_cast<long long>(tMatch) - static_cast<long long>(tNow);
         check(true, session + ": OTP_dt = " + std::string(otpAlgoName(mOtpAlgo))
@@ -915,10 +1005,14 @@ int GatewayTaSession::initGateway(const Bytes& caPubKey, const Bytes& gwCertDer,
         return GW_ERR_CRYPTO;
     }
 
-    // Verify ESA's X.509 certificate against Root CA and extract verified CY_e
+    // Verify ESA's X.509 certificate against Root CA, bind Subject CN = "esa", and extract verified CY_e
     const auto esaPinned = ta_crypto::verifyCertDerSignedByCa(esaCertDer, caPubKey, err);
     if (!esaPinned) {
         check(false, "init_gateway: ESA certificate rejected (" + err + ")");
+        return GW_ERR_CRYPTO;
+    }
+    if (!subjectMatchesCn(esaPinned->subject, "esa")) {
+        check(false, "init_gateway: ESA certificate CN mismatch (got '" + esaPinned->subject + "', expected '/CN=esa')");
         return GW_ERR_CRYPTO;
     }
 
@@ -1164,6 +1258,11 @@ int GatewayTaSession::registerPeerRsu(const std::string& peerName, const Bytes& 
         check(false, "register_peer_rsu: certificate for " + peerName + " rejected (" + err + ")");
         return GW_ERR_CRYPTO;
     }
+    if (!subjectMatchesCn(peerPinned->subject, peerName)) {
+        check(false, "register_peer_rsu: certificate CN mismatch for " + peerName
+            + " (got '" + peerPinned->subject + "')");
+        return GW_ERR_CRYPTO;
+    }
     if (peerPinned->publicKeyDer == mGatewayKey.publicKeyDer()) {
         return GW_OK;
     }
@@ -1263,6 +1362,11 @@ int GatewayTaSession::handleHandoverPredict(const Bytes& inPkt, uint64_t current
             check(false, matched->session + ": Handover_Predict OTP_dt invalid in t +- 1: ignored");
             return GW_IGNORED;
         }
+        if (containsOtpBlock(matched->seenPredictOtps, m.otp)) {
+            check(false, matched->session + ": replayed Handover_Predict OTP_dt: ignored");
+            return GW_IGNORED;
+        }
+        pushBoundedOtp(matched->seenPredictOtps, m.otp, kMaxSeenPredictOtps);
         if (matched->authTime == 0 || matched->kDg.empty() || matched->yV.empty()) {
             check(false, matched->session + ": Handover_Predict without volatile t_i in TA RAM: ignored");
             return GW_IGNORED;
@@ -1349,6 +1453,14 @@ int GatewayTaSession::receiveForwardingNotice(const std::string& senderRsu, cons
         // Compute K_dh_i = ECDH(X_gw, Y_V) directly with this gateway's CA-certified keypair (no slow keygen!)
         const Bytes kDh = mGatewayKey.deriveSharedSecret(notice.vehiclePublicKey);
         HandoverKeys keys = computeHandoverKeys(kDh, notice.tau);
+
+        if (mConsumedHandovers.find(keys.auth) != mConsumedHandovers.end()) {
+            ta_crypto::cleanse(keys.kDh.data(), keys.kDh.size());
+            ta_crypto::cleanse(keys.kt.data(), keys.kt.size());
+            ta_crypto::cleanse(keys.kt32.data(), keys.kt32.size());
+            check(false, notice.vehicleLabel + ": replayed Forwarding_Notice (auth_{i+2} already consumed): ignored");
+            return GW_IGNORED;
+        }
 
         if (mHandovers.find(keys.auth) == mHandovers.end() && mHandovers.size() >= kMaxPendingHandovers) {
             auto oldest = mHandovers.begin();

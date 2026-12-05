@@ -4,7 +4,7 @@ set -euo pipefail
 # Automated ProVerif 2.05 formal security verification suite for
 # Secure-Handover-Protocol-For-V2X-Networks.
 #
-# Executes all 5 formal models under security/proverif/ and asserts every
+# Executes all 6 formal models under security/proverif/ and asserts every
 # expected security property (secrecy, authentication, compromise isolation,
 # PFS) is TRUE and every reachability sanity check is FALSE (non-vacuous).
 

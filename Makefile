@@ -84,7 +84,7 @@ clean:
 help:
 	@echo "Targets (pass OTP=ascon or OTP=poly1305, default: ascon):"
 	@echo "  make build                                Build rsu-optee-gateway ./app (HOST_SIM self-test + HIL daemon)"
-	@echo "  make run [OTP=ascon|poly1305]             Run the 7-scenario OP-TEE gateway self-test"
+	@echo "  make run [OTP=ascon|poly1305]             Run the 8-scenario OP-TEE gateway self-test"
 	@echo "  make vm [OTP=ascon|poly1305]              Sync repo & run self-test in optee-arm64-vm"
 	@echo "  make vm-hil [OTP=ascon|poly1305]          Run quad-RSU (rsu[0]..rsu[3]) in optee-arm64-vm (pair with HIL_IFACE=virbr0)"
 	@echo "  make rpi3 [PI_IP=<ip>]                    Cross-compile & deploy .ta + ./app for Raspberry Pi 3"
